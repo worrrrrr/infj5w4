@@ -20,6 +20,13 @@ const MAX_ACTIONS: usize = 50;
 const MAX_EVAL_CHARS: usize = 120_000;
 const MAX_SELECTOR_CHARS: usize = 500;
 
+/// Serialize headless browser launches inside this process. Each session picks
+/// a free debugging port, starts Chromium and tears it down again; running two
+/// sessions concurrently can race on the ephemeral port hand-off (the OS may
+/// reuse a just-closed port before Chromium binds it), which surfaced as an
+/// intermittent browser-launch failure when tests ran in parallel.
+static BROWSER_LAUNCH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Locate a Chromium-based browser for headless automation.
 pub fn find_browser() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("WOR_BROWSER_PATH") {
@@ -827,6 +834,9 @@ pub fn automate(input: &Value, timeout_ms: Option<u64>) -> Result<Value, Backend
     }
     let timeout_ms = timeout_ms.unwrap_or(20_000).clamp(3_000, 60_000);
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let _launch_guard = BROWSER_LAUNCH_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (session, ws_url) = launch_browser(deadline).map_err(BackendError::execution)?;
     let result = (|| -> Result<Value, String> {
         let remaining = deadline.saturating_duration_since(Instant::now());

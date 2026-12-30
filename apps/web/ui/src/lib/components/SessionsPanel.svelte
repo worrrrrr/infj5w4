@@ -42,6 +42,58 @@
 	let exportNotice = $state<string | null>(null);
 	let exportBusy = $state(false);
 
+	type SemanticHit = {
+		session: string;
+		title?: string | null;
+		score: number;
+		snippet: string;
+		role: string;
+		timestamp_ms: number;
+		matched_by: string;
+	};
+	let semanticQuery = $state('');
+	let semanticResults = $state<SemanticHit[]>([]);
+	let semanticMeta = $state('');
+	let semanticBusy = $state(false);
+	let semanticError = $state<string | null>(null);
+
+	async function runSemanticSearch(): Promise<void> {
+		const query = semanticQuery.trim();
+		if (!query || semanticBusy) {
+			if (!query) semanticError = 'กรุณาใส่คำค้นหา';
+			return;
+		}
+		semanticBusy = true;
+		semanticError = null;
+		try {
+			const response = await executeCommand(
+				`session search ${quoteArg(query)} --limit=5 --provider=local`
+			);
+			if (!response.ok || !response.data || typeof response.data !== 'object') {
+				semanticError = response.output || 'ค้นหาแบบ semantic ไม่สำเร็จ';
+				semanticResults = [];
+				semanticMeta = '';
+				return;
+			}
+			const data = response.data as {
+				provider?: string;
+				candidates?: number;
+				results?: SemanticHit[];
+			};
+			semanticResults = data.results ?? [];
+			semanticMeta = `${data.provider ?? 'local'} · ${data.candidates ?? 0} candidate(s) · ${semanticResults.length} hit(s)`;
+		} catch (err) {
+			semanticError = errorText(err);
+		} finally {
+			semanticBusy = false;
+		}
+	}
+
+	function openSemanticHit(hit: SemanticHit): void {
+		chatSession = hit.session;
+		void onloadhistory();
+	}
+
 	async function exportMarkdown(): Promise<void> {
 		if (!onexportmarkdown || exportBusy) return;
 		exportBusy = true;
@@ -189,6 +241,66 @@
 	{/if}
 	{#if exportNotice}
 		<p class="muted small session-export-notice" style="margin: 6px 0 0">{exportNotice}</p>
+	{/if}
+</div>
+
+<div class="panel-card semantic-search-card">
+	<div class="panel-label">Semantic search (embeddings)</div>
+	<div class="panel-row">
+		<input
+			type="search"
+			class="panel-input"
+			bind:value={semanticQuery}
+			placeholder="ค้นหาตามความหมายในทุก session..."
+			aria-label="Semantic session search"
+			onkeydown={(event) => {
+				if (event.key === 'Enter') {
+					event.preventDefault();
+					void runSemanticSearch();
+				}
+			}}
+		/>
+		<button
+			type="button"
+			class="panel-btn semantic-search-btn"
+			disabled={semanticBusy || !semanticQuery.trim()}
+			aria-label="Run semantic search"
+			onclick={() => void runSemanticSearch()}
+		>
+			{semanticBusy ? '…' : 'Search'}
+		</button>
+	</div>
+	{#if semanticError}
+		<p class="files-error small" role="alert">{semanticError}</p>
+	{/if}
+	{#if semanticMeta}
+		<div class="subagent-meta mono" style="margin-top: 6px">{semanticMeta}</div>
+	{/if}
+	{#if semanticResults.length > 0}
+		<div class="semantic-results" aria-label="Semantic results">
+			{#each semanticResults as hit (hit.session)}
+				<div class="semantic-result" data-session={hit.session} data-score={hit.score.toFixed(4)}>
+					<div class="subagent-top">
+						<span class="subagent-goal mono">{hit.session}</span>
+						<span class="badge badge-good">{hit.score.toFixed(4)}</span>
+					</div>
+					{#if hit.title}
+						<div class="subagent-meta">{hit.title}</div>
+					{/if}
+					<div class="subagent-meta">{hit.role}: {hit.snippet}</div>
+					<div class="panel-row" style="margin-top: 5px">
+						<button
+							type="button"
+							class="panel-btn semantic-open"
+							aria-label={`Open semantic result ${hit.session}`}
+							onclick={() => openSemanticHit(hit)}
+						>
+							Open
+						</button>
+					</div>
+				</div>
+			{/each}
+		</div>
 	{/if}
 </div>
 

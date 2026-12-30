@@ -2675,6 +2675,20 @@ select.panel-input {
 	margin-top: 7px;
 }
 
+.semantic-results {
+	display: flex;
+	flex-direction: column;
+	gap: 7px;
+	margin-top: 8px;
+}
+
+.semantic-result {
+	padding: 8px 9px;
+	border-radius: 9px;
+	border: 1px solid rgba(148, 163, 184, 0.18);
+	background: rgba(15, 23, 42, 0.35);
+}
+
 .usage-cards {
 	display: grid;
 	grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));

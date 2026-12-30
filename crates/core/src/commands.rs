@@ -136,8 +136,8 @@ fn builtin_specs() -> Vec<CommandSpec> {
         ),
         CommandSpec::new(
             "session",
-            "session <export|import> ...",
-            "Export a session as JSON/Markdown/HTML or import a session JSON (with --session and --replace)",
+            "session <export|import|search> ...",
+            "Export a session as JSON/Markdown/HTML, import a session JSON or run semantic session search",
         ),
         CommandSpec::new(
             "settings",
@@ -2374,6 +2374,62 @@ impl Core {
     fn cmd_session(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
         let sub = command.arg(0).unwrap_or("export");
         match sub {
+            "search" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let query = command.args.get(1..).unwrap_or(&[]).join(" ");
+                if query.trim().is_empty() {
+                    return missing_arg(
+                        "session search <query> [--limit=N] [--provider=local|remote] [--model=id] [--min-score=0.0]",
+                    );
+                }
+                let limit = command
+                    .flag("limit")
+                    .and_then(|raw| raw.trim().parse::<usize>().ok())
+                    .unwrap_or(5);
+                let provider = command.flag("provider").unwrap_or("local");
+                let min_score = command
+                    .flag("min-score")
+                    .and_then(|raw| raw.trim().parse::<f64>().ok())
+                    .unwrap_or(0.0);
+                match crate::embeddings::search_sessions(
+                    self,
+                    &query,
+                    limit,
+                    provider,
+                    command.flag("model"),
+                    min_score,
+                ) {
+                    Ok(result) => {
+                        let text = if result.results.is_empty() {
+                            format!(
+                                "no matching sessions for '{}' (provider {})",
+                                result.query, result.provider
+                            )
+                        } else {
+                            let model = result
+                                .model
+                                .as_deref()
+                                .map(|value| format!(" · model {value}"))
+                                .unwrap_or_default();
+                            let mut lines = vec![format!(
+                                "semantic search '{}' ({} provider{}{}, {} candidate(s)):",
+                                result.query, result.provider, model, "", result.candidates
+                            )];
+                            for hit in &result.results {
+                                lines.push(format!(
+                                    "{:.4}  {}  [{}]  {}",
+                                    hit.score, hit.session, hit.role, hit.snippet
+                                ));
+                            }
+                            lines.join("\n")
+                        };
+                        CommandResponse::ok_data(text, to_value(&result))
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
             "export" => {
                 if let Err(resp) = require(&ctx.principal, Permission::Read) {
                     return resp;

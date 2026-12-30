@@ -3848,3 +3848,222 @@ fn session_export_markdown_and_html_formats() {
     );
     core.shutdown().unwrap();
 }
+
+#[test]
+fn session_semantic_search_local_and_remote_embeddings() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+    let user = wor_context::MessageRole::User;
+    let assistant = wor_context::MessageRole::Assistant;
+    core.context()
+        .append("vision-a", user, "describe this pixel art robot image")
+        .unwrap();
+    core.context()
+        .append("vision-a", assistant, "A red robot made of pixels.")
+        .unwrap();
+    core.context()
+        .append(
+            "finance-b",
+            user,
+            "calculate quarterly budget spreadsheet totals",
+        )
+        .unwrap();
+    core.context()
+        .append("thai-c", user, "สวัสดีครับ ทดสอบภาษาไทย")
+        .unwrap();
+
+    let local = core.execute_line(&ctx, "session search pixel robot --provider=local");
+    assert!(local.ok, "{}", local.output);
+    assert_eq!(local.data["provider"], "local");
+    assert!(local.data.get("model").is_none());
+    assert_eq!(local.data["candidates"], 4);
+    let hits = local.data["results"].as_array().unwrap();
+    assert!(!hits.is_empty());
+    assert_eq!(hits[0]["session"], "vision-a");
+    assert!(
+        hits[0]["score"].as_f64().unwrap() > 0.2,
+        "{}",
+        hits[0]["score"]
+    );
+    assert_eq!(hits[0]["matched_by"], "local");
+    assert!(
+        hits[0]["snippet"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("robot"),
+        "{}",
+        hits[0]["snippet"]
+    );
+    assert!(!hits[0]["role"].as_str().unwrap().is_empty());
+    assert!(hits[0]["timestamp_ms"].as_i64().unwrap() > 0);
+    assert!(
+        local
+            .output
+            .starts_with("semantic search 'pixel robot' (local provider"),
+        "{}",
+        local.output
+    );
+    assert!(local.output.contains("vision-a"), "{}", local.output);
+
+    let finance = core.execute_line(&ctx, "session search quarterly budget");
+    assert!(finance.ok, "{}", finance.output);
+    assert_eq!(finance.data["results"][0]["session"], "finance-b");
+
+    let thai = core.execute_line(&ctx, "session search ภาษาไทย");
+    assert!(thai.ok, "{}", thai.output);
+    assert_eq!(
+        thai.data["results"][0]["session"], "thai-c",
+        "{}",
+        thai.output
+    );
+
+    let none = core.execute_line(&ctx, "session search zzzzzzzz");
+    assert!(none.ok, "{}", none.output);
+    assert_eq!(none.data["results"].as_array().unwrap().len(), 0);
+    assert!(
+        none.output.contains("no matching sessions"),
+        "{}",
+        none.output
+    );
+    let limited = core.execute_line(&ctx, "session search pixel --limit=1");
+    assert!(limited.ok, "{}", limited.output);
+    assert_eq!(limited.data["results"].as_array().unwrap().len(), 1);
+    assert_eq!(limited.data["limit"], 1);
+    let high_threshold = core.execute_line(&ctx, "session search pixel --min-score=0.99");
+    assert!(high_threshold.ok, "{}", high_threshold.output);
+    assert!(high_threshold.data["results"].as_array().unwrap().len() <= 1);
+    let too_high = core.execute_line(&ctx, "session search pixel --min-score=2.0");
+    assert_eq!(too_high.data["results"].as_array().unwrap().len(), 0);
+
+    assert!(!core.execute_line(&ctx, "session search").ok);
+    let bad_provider = core.execute_line(&ctx, "session search pixel --provider=magic");
+    assert!(!bad_provider.ok);
+    assert!(
+        bad_provider
+            .output
+            .contains("unsupported embeddings provider 'magic'"),
+        "{}",
+        bad_provider.output
+    );
+    let missing_model = core.execute_line(&ctx, "session search pixel --provider=remote");
+    assert!(!missing_model.ok);
+    assert!(
+        missing_model
+            .output
+            .contains("remote embeddings require --model"),
+        "{}",
+        missing_model.output
+    );
+
+    // Remote embeddings through an OpenAI-compatible /embeddings endpoint.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        for request_index in 0..2usize {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            assert!(
+                request_line.starts_with("POST /v1/embeddings "),
+                "{request_line}"
+            );
+            let mut content_length = 0usize;
+            let mut authorization = String::new();
+            loop {
+                let mut header = String::new();
+                if reader.read_line(&mut header).unwrap() == 0 {
+                    break;
+                }
+                let trimmed = header.trim_end();
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = trimmed.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse().unwrap();
+                    } else if name.eq_ignore_ascii_case("authorization") {
+                        authorization = value.trim().to_string();
+                    }
+                }
+            }
+            assert!(
+                authorization.starts_with("Bearer "),
+                "missing auth: {authorization}"
+            );
+            let mut body = vec![0u8; content_length];
+            reader.read_exact(&mut body).unwrap();
+            let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(request["model"], "embed-test");
+            let inputs = request["input"].as_array().unwrap();
+            let data: Vec<serde_json::Value> = if request_index == 0 {
+                assert_eq!(inputs, &vec![serde_json::json!("pixel robot")]);
+                vec![serde_json::json!({"index": 0, "embedding": [1.0, 0.0, 0.0]})]
+            } else {
+                assert_eq!(inputs.len(), 4, "{inputs:?}");
+                inputs
+                    .iter()
+                    .enumerate()
+                    .map(|(index, input)| {
+                        let text = input.as_str().unwrap_or("").to_lowercase();
+                        let embedding = if text.contains("pixel") || text.contains("robot") {
+                            vec![0.9, 0.1, 0.0]
+                        } else if text.contains("budget") {
+                            vec![0.0, 1.0, 0.0]
+                        } else {
+                            vec![0.0, 0.0, 1.0]
+                        };
+                        serde_json::json!({"index": index, "embedding": embedding})
+                    })
+                    .collect()
+            };
+            let response_body =
+                serde_json::json!({"data": data, "model": "embed-test"}).to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response_body.len(),
+                response_body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.flush().unwrap();
+        }
+    });
+    core.set_config_value("ai.base_url", &format!("http://{addr}/v1/chat/completions"))
+        .unwrap();
+    core.set_config_value("ai.model", "chat-model").unwrap();
+    core.set_config_value("ai.api_key_env", "PATH").unwrap();
+    core.set_config_value("ai.enabled", "true").unwrap();
+    let remote = core.execute_line(
+        &ctx,
+        "session search \"pixel robot\" --provider=remote --model=embed-test --limit=2",
+    );
+    assert!(remote.ok, "{}", remote.output);
+    assert_eq!(remote.data["provider"], "remote");
+    assert_eq!(remote.data["model"], "embed-test");
+    assert_eq!(remote.data["candidates"], 4);
+    let remote_hits = remote.data["results"].as_array().unwrap();
+    assert_eq!(remote_hits.len(), 1, "{remote_hits:?}");
+    assert_eq!(remote_hits[0]["session"], "vision-a");
+    assert_eq!(remote_hits[0]["matched_by"], "remote");
+    assert!(
+        remote_hits[0]["score"].as_f64().unwrap() > 0.99,
+        "{}",
+        remote_hits[0]["score"]
+    );
+    assert!(
+        remote.output.contains("remote provider · model embed-test"),
+        "{}",
+        remote.output
+    );
+    server.join().unwrap();
+    core.shutdown().unwrap();
+}

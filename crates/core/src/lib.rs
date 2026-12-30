@@ -12,6 +12,7 @@
 mod api;
 pub mod approvals;
 mod commands;
+pub mod embeddings;
 mod error;
 mod external;
 pub mod feedback;

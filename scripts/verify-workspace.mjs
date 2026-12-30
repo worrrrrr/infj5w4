@@ -334,6 +334,34 @@ const mockProvider = createServer((req, res) => {
       );
       return;
     }
+    if (req.method === 'POST' && req.url === '/v1/embeddings') {
+      let parsed = {};
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        // ignored
+      }
+      if (parsed.model !== 'embed-verify' || !Array.isArray(parsed.input)) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'bad embeddings request' } }));
+        return;
+      }
+      const data = parsed.input.map((input, index) => {
+        const text = String(input);
+        let embedding;
+        if (parsed.input.length === 1 && text === 'describe image') {
+          embedding = [1, 0, 0];
+        } else if (text.includes('describe image') || text.includes('two images')) {
+          embedding = [0.9, 0.1, 0];
+        } else {
+          embedding = [0.2, 0.9, 0];
+        }
+        return { index, embedding };
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data, model: parsed.model }));
+      return;
+    }
     if (req.url !== '/v1/chat/completions') {
       res.writeHead(404).end();
       return;
@@ -1370,6 +1398,66 @@ async function main() {
       !exportedBadFormat.ok &&
         /unsupported export format 'pdf'/.test(exportedBadFormat.output),
       exportedBadFormat.output.slice(0, 90)
+    );
+
+    // Semantic session search: local embeddings + remote /embeddings provider.
+    const semanticLocal = await command('session search "describe image" --provider=local');
+    const localHits = semanticLocal.data?.results ?? [];
+    check(
+      'session search ranks sessions by local embedding similarity',
+      semanticLocal.ok &&
+        semanticLocal.data?.provider === 'local' &&
+        (semanticLocal.data?.candidates ?? 0) > 0 &&
+        localHits.length > 0 &&
+        localHits[0]?.session === 'verify-vision' &&
+        localHits[0]?.score > 0.2 &&
+        localHits[0]?.matched_by === 'local' &&
+        String(localHits[0]?.snippet).includes('image') &&
+        String(localHits[0]?.role).length > 0 &&
+        semanticLocal.output.startsWith("semantic search 'describe image' (local provider") &&
+        semanticLocal.output.includes('verify-vision'),
+      `top=${localHits[0]?.session} score=${localHits[0]?.score} candidates=${semanticLocal.data?.candidates}`
+    );
+    const semanticLimited = await command('session search image --limit=1');
+    const semanticEmpty = await command('session search zzzzzzzz');
+    const semanticNoQuery = await command('session search');
+    const semanticBadProvider = await command(
+      'session search image --provider=magic'
+    );
+    const semanticMissingModel = await command(
+      'session search image --provider=remote'
+    );
+    check(
+      'session search honors --limit, returns empty for unknown terms and validates provider/model',
+      semanticLimited.ok &&
+        semanticLimited.data?.limit === 1 &&
+        semanticLimited.data?.results?.length === 1 &&
+        semanticEmpty.ok &&
+        semanticEmpty.data?.results?.length === 0 &&
+        semanticEmpty.output.includes('no matching sessions') &&
+        !semanticNoQuery.ok &&
+        /missing argument/.test(semanticNoQuery.output) &&
+        !semanticBadProvider.ok &&
+        /unsupported embeddings provider 'magic'/.test(semanticBadProvider.output) &&
+        !semanticMissingModel.ok &&
+        /remote embeddings require --model/.test(semanticMissingModel.output),
+      `limit=${semanticLimited.data?.results?.length} empty=${semanticEmpty.data?.results?.length}`
+    );
+    const semanticRemote = await command(
+      'session search "describe image" --provider=remote --model=embed-verify --limit=3'
+    );
+    const remoteHits = semanticRemote.data?.results ?? [];
+    check(
+      'session search --provider=remote embeds query+messages via /embeddings and ranks by cosine',
+      semanticRemote.ok &&
+        semanticRemote.data?.provider === 'remote' &&
+        semanticRemote.data?.model === 'embed-verify' &&
+        remoteHits.length > 0 &&
+        remoteHits[0]?.session === 'verify-vision' &&
+        remoteHits[0]?.matched_by === 'remote' &&
+        remoteHits[0]?.score > 0.9 &&
+        semanticRemote.output.includes('remote provider · model embed-verify'),
+      `top=${remoteHits[0]?.session} score=${remoteHits[0]?.score}`
     );
 
     const exportedCompact = JSON.stringify(exported.data);

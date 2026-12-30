@@ -1853,6 +1853,34 @@ async function runUiTests(desktopUrl, mcpUrl) {
       Boolean(markdownExportUi && String(markdownExportUi).includes('exported markdown')),
       String(markdownExportUi || '')
     );
+    await fill('[aria-label="Semantic session search"]', 'imported question');
+    await sleep(100);
+    await click('[aria-label="Run semantic search"]');
+    const semanticUi = await waitFor(
+      `(() => {
+        const results = Array.from(document.querySelectorAll('.semantic-result'));
+        const target = results.find(
+          (node) => node.getAttribute('data-session') === ${JSON.stringify(importSessionId)}
+        );
+        const meta = document.querySelector('.semantic-search-card .subagent-meta')?.innerText || '';
+        const panelText = document.querySelector('.semantic-search-card')?.innerText || '';
+        return target && meta.includes('local') && panelText.includes('Open')
+          ? {
+              session: target.getAttribute('data-session'),
+              score: target.getAttribute('data-score'),
+              meta: meta.slice(0, 80),
+              count: results.length
+            }
+          : false;
+      })()`,
+      'semantic session search results',
+      15000
+    );
+    check(
+      'headless UI: Sessions tab runs semantic session search and lists ranked hits',
+      Boolean(semanticUi && semanticUi.session === importSessionId),
+      `hit=${semanticUi?.session} score=${semanticUi?.score} ${semanticUi?.meta || ''}`
+    );
     await clickByText('.rail', '[role="tab"]', 'Workspace');
     const importedChat = await waitFor(
       `(() => {
