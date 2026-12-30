@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import {
 		errorText,
 		executeCommand,
@@ -59,27 +59,47 @@
 	import { createTimeInputController, TimeInput } from '@ui-sdk/svelte/time-input';
 
 	type TabId =
-		| 'overview'
+		| 'workspace'
 		| 'reading'
-		| 'backends'
-		| 'capabilities'
-		| 'tasks'
-		| 'events'
 		| 'command'
-		| 'agent';
+		| 'tasks'
+		| 'capabilities'
+		| 'backends'
+		| 'events'
+		| 'overview';
 
 	const TABS: { id: TabId; label: string }[] = [
-		{ id: 'overview', label: 'Overview' },
+		{ id: 'workspace', label: 'Workspace' },
 		{ id: 'reading', label: 'ดูดวง / Reading' },
-		{ id: 'backends', label: 'Backends' },
-		{ id: 'capabilities', label: 'Capabilities' },
-		{ id: 'tasks', label: 'Tasks' },
-		{ id: 'events', label: 'Events' },
 		{ id: 'command', label: 'Command' },
-		{ id: 'agent', label: 'Agent' }
+		{ id: 'tasks', label: 'Tasks' },
+		{ id: 'capabilities', label: 'Capabilities' },
+		{ id: 'backends', label: 'Backends' },
+		{ id: 'events', label: 'Events' },
+		{ id: 'overview', label: 'Overview' }
 	];
 
-	let tab = $state<TabId>('overview');
+	const TAB_ICONS: Record<TabId, string> = {
+		workspace:
+			'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg>',
+		reading:
+			'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>',
+		command:
+			'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-5-6-5"/><path d="M12 19h8"/></svg>',
+		tasks:
+			'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>',
+		capabilities:
+			'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>',
+		backends:
+			'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg>',
+		events:
+			'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2-7 4 14 2-7h6"/></svg>',
+		overview:
+			'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/></svg>'
+	};
+
+	let tab = $state<TabId>('workspace');
+	let rightOpen = $state(true);
 	let status = $state<WorStatus | null>(null);
 	let health = $state<SystemHealth | null>(null);
 	let backends = $state<BackendInfo[]>([]);
@@ -107,13 +127,27 @@
 	let submitWait = $state(true);
 	let selectedTask = $state<Task | null>(null);
 
-	// Agent tab
-	let agentGoal = $state('calculate 6 * 7');
-	let agentSession = $state('web');
-	let agentBusy = $state(false);
-	let agentReport = $state<RunReport | null>(null);
-	let agentCommandOutput = $state('');
-	let agentOk = $state(true);
+	// Workspace chat
+	type ChatMessage = {
+		id: string;
+		role: 'user' | 'assistant';
+		content: string;
+		ok?: boolean;
+		report?: RunReport | null;
+	};
+	let chatMessages = $state<ChatMessage[]>([]);
+	let chatInput = $state('');
+	let chatMode = $state<'ask' | 'plan'>('ask');
+	let chatModel = $state('rules');
+	let chatSession = $state('web');
+	let chatBusy = $state(false);
+	let chatError = $state<string | null>(null);
+	let chatHistoryLoaded = $state(false);
+	let copiedMessageId = $state<string | null>(null);
+	let chatListEl: HTMLDivElement | undefined = $state();
+
+	let currentTabLabel = $derived(TABS.find((item) => item.id === tab)?.label ?? 'Workspace');
+	let currentTabIcon = $derived(TAB_ICONS[tab]);
 
 	// Reading / ดูดวง tab
 	let readingDate = $state<string | null>('1992-08-08');
@@ -296,28 +330,132 @@
 		}
 	}
 
-	async function runAgent(mode: 'ask' | 'plan'): Promise<void> {
-		const goal = agentGoal.trim();
-		if (!goal) return;
-		const session = agentSession.trim() || 'web';
-		const line = `${mode} ${quoteArg(goal)} --session=${quoteArg(session)}`;
-		agentBusy = true;
-		error = null;
-		agentReport = null;
-		agentCommandOutput = '';
+	async function scrollChatToBottom(): Promise<void> {
+		await tick();
+		chatListEl?.scrollTo({ top: chatListEl.scrollHeight, behavior: 'smooth' });
+	}
+
+	async function loadChatHistory(): Promise<void> {
+		chatError = null;
+		const session = chatSession.trim() || 'web';
 		try {
-			const response = await executeCommand(line);
-			agentOk = response.ok;
-			agentCommandOutput = response.output;
-			if (response.data && typeof response.data === 'object' && 'plan' in response.data) {
-				agentReport = response.data as RunReport;
+			const response = await executeCommand(`memory show ${quoteArg(session)}`);
+			if (response.ok && response.data && typeof response.data === 'object' && 'messages' in response.data) {
+				const messages = (response.data as { messages?: Array<{ role: string; content: string; timestamp_ms?: number }> })
+					.messages ?? [];
+				chatMessages = messages.map((message, index) => ({
+					id: `history-${message.timestamp_ms ?? index}-${index}`,
+					role: message.role === 'user' ? 'user' : 'assistant',
+					content: message.content,
+					ok: true
+				}));
+			} else {
+				chatMessages = [];
 			}
+		} catch (err) {
+			chatMessages = [];
+			chatError = errorText(err);
+		} finally {
+			chatHistoryLoaded = true;
+			void scrollChatToBottom();
+		}
+	}
+
+	async function runChatGoal(goal: string): Promise<void> {
+		const trimmed = goal.trim();
+		if (!trimmed || chatBusy) return;
+		chatError = null;
+		chatBusy = true;
+		chatMessages = [
+			...chatMessages,
+			{ id: `u-${Date.now()}`, role: 'user', content: trimmed }
+		];
+		void scrollChatToBottom();
+		try {
+			const session = chatSession.trim() || 'web';
+			const line = `${chatMode} ${quoteArg(trimmed)} --session=${quoteArg(session)}`;
+			const response = await executeCommand(line);
+			const report =
+				response.data && typeof response.data === 'object' && 'plan' in response.data
+					? (response.data as RunReport)
+					: null;
+			chatMessages = [
+				...chatMessages,
+				{
+					id: `a-${Date.now()}`,
+					role: 'assistant',
+					content: response.output || (response.ok ? 'เสร็จแล้ว' : 'ไม่สามารถดำเนินการได้'),
+					ok: response.ok,
+					report
+				}
+			];
 			await refreshAll(true);
 		} catch (err) {
-			reportError(err);
+			const message = errorText(err);
+			chatError = message;
+			chatMessages = [
+				...chatMessages,
+				{ id: `e-${Date.now()}`, role: 'assistant', content: message, ok: false }
+			];
 		} finally {
-			agentBusy = false;
+			chatBusy = false;
+			void scrollChatToBottom();
 		}
+	}
+
+	function submitChat(): void {
+		const goal = chatInput;
+		chatInput = '';
+		void runChatGoal(goal);
+	}
+
+	function onChatKeydown(event: KeyboardEvent): void {
+		if (event.key === 'Enter' && !event.shiftKey) {
+			event.preventDefault();
+			submitChat();
+		}
+	}
+
+	function newChat(): void {
+		chatSession = `s-${Date.now().toString(36)}`;
+		chatMessages = [];
+		chatError = null;
+		chatHistoryLoaded = true;
+		chatInput = '';
+	}
+
+	function regenerateFrom(messageId: string): void {
+		const index = chatMessages.findIndex((message) => message.id === messageId);
+		if (index < 0) return;
+		let userIndex = -1;
+		for (let i = index - 1; i >= 0; i -= 1) {
+			if (chatMessages[i].role === 'user') {
+				userIndex = i;
+				break;
+			}
+		}
+		if (userIndex < 0) return;
+		const goal = chatMessages[userIndex].content;
+		chatMessages = chatMessages.slice(0, userIndex);
+		void runChatGoal(goal);
+	}
+
+	async function copyMessage(message: ChatMessage): Promise<void> {
+		try {
+			await navigator.clipboard.writeText(message.content);
+			copiedMessageId = message.id;
+			window.setTimeout(() => {
+				if (copiedMessageId === message.id) copiedMessageId = null;
+			}, 1500);
+		} catch {
+			copiedMessageId = null;
+		}
+	}
+
+	function usePrompt(prompt: string): void {
+		chatInput = prompt;
+		void runChatGoal(prompt);
+		chatInput = '';
 	}
 
 	async function runReading(): Promise<void> {
@@ -367,8 +505,9 @@
 	onMount(() => {
 		tokenActive = loadToken().length > 0;
 		void refreshAll();
+		void loadChatHistory();
 		const timer = window.setInterval(() => {
-			if (document.visibilityState === 'visible' && !commandBusy && !agentBusy && !readingBusy) {
+			if (document.visibilityState === 'visible' && !commandBusy && !chatBusy && !readingBusy) {
 				void refreshAll(true);
 			}
 		}, 4000);
@@ -389,45 +528,76 @@
 	});
 </script>
 
-<div class="app">
-	<header class="top">
-		<h1>WOR</h1>
-		{#if status}
-			<span class="badge {stateClass(status.state)}">{status.state}</span>
-			<span class="badge">v{status.version}</span>
-			<span class="badge">{status.mode}</span>
-			<span class="badge {stateClass(health?.overall ?? 'unknown')}">
-				{health?.overall ?? statusHealth}
-			</span>
-		{:else}
-			<span class="badge">connecting…</span>
-		{/if}
-		<span class="spacer"></span>
-		{#if lastUpdated}
-			<span class="muted small">updated {formatTime(lastUpdated)}</span>
-		{/if}
-		<button onclick={onRefresh} disabled={loading}>Refresh</button>
-	</header>
+<div class="app-shell">
+	<Tabs bind:value={tab} orientation="vertical" class="shell-tabs">
+		<aside class="rail">
+			<div class="rail-brand" title="WOR">W</div>
+			<TabsList class="rail-list" aria-label="Sections">
+				{#each TABS as item (item.id)}
+					<TabsTab value={item.id} class="rail-item">
+						<span class="rail-icon" aria-hidden="true">{@html TAB_ICONS[item.id]}</span>
+						<span class="rail-tip">{item.label}</span>
+						{#if item.id === 'tasks' && tasks.length > 0}
+							<span class="rail-badge">{tasks.length}</span>
+						{/if}
+					</TabsTab>
+				{/each}
+			</TabsList>
+			<div class="rail-footer">
+				<button type="button" class="rail-util" title="Help" aria-label="Help" onclick={() => (tab = 'command')}>
+					?
+				</button>
+				<button type="button" class="rail-util" title="Settings" aria-label="Settings" onclick={() => (tab = 'overview')}>
+					⚙
+				</button>
+			</div>
+		</aside>
 
-	<Tabs bind:value={tab}>
-		<TabsList class="tabs" aria-label="Sections">
-			{#each TABS as item (item.id)}
-				<TabsTab value={item.id}>
-					{item.label}
-					{#if item.id === 'tasks' && tasks.length > 0}
-						<span class="tab-count">{tasks.length}</span>
+		<div class="main-column">
+			<header class="topbar">
+				<div class="topbar-title">
+					<span class="topbar-icon" aria-hidden="true">{@html currentTabIcon}</span>
+					<div>
+						<span class="topbar-eyebrow">WOR · {status?.mode ?? 'autonomous'}</span>
+						<h1>{currentTabLabel}</h1>
+					</div>
+				</div>
+				<div class="topbar-actions">
+					{#if status}
+						<span class="badge {stateClass(status.state)}">{status.state}</span>
+						<span class="badge {stateClass(health?.overall ?? 'unknown')}">
+							{health?.overall ?? statusHealth}
+						</span>
+					{:else}
+						<span class="badge">connecting…</span>
 					{/if}
-				</TabsTab>
-			{/each}
-		</TabsList>
+					{#if lastUpdated}
+						<span class="muted small topbar-updated">updated {formatTime(lastUpdated)}</span>
+					{/if}
+					<button class="topbar-btn" onclick={onRefresh} disabled={loading}>Refresh</button>
+					<button
+						class="topbar-btn icon-only"
+						onclick={() => (rightOpen = !rightOpen)}
+						aria-label={rightOpen ? 'Hide context panel' : 'Show context panel'}
+						aria-pressed={rightOpen}
+						title={rightOpen ? 'Hide context panel' : 'Show context panel'}
+					>
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<rect x="3" y="4" width="18" height="16" rx="2" />
+							<path d="M15 4v16" />
+						</svg>
+					</button>
+				</div>
+			</header>
 
-	{#if error}
-		<div class="banner-error" role="alert">{error}</div>
-	{/if}
-	{#if notice}
-		<div class="banner-info">{notice}</div>
-	{/if}
+			{#if error}
+				<div class="banner-error" role="alert">{error}</div>
+			{/if}
+			{#if notice}
+				<div class="banner-info">{notice}</div>
+			{/if}
 
+			<main class="main-scroll">
 	<TabsPanel value="overview">
 		<section>
 			<div class="card">
@@ -1046,164 +1216,266 @@
 			{/if}
 		</section>
 	</TabsPanel>
-	<TabsPanel value="agent">
-		<section>
-			<div class="card">
-				<h2>Agent</h2>
-				<p class="muted small">
-					The rule planner works fully offline: it maps math, astrology, shell and stored-memory
-					phrases to capability tasks. Configure an external planner with
-					<code>config set ai.command &lt;program&gt;</code> and <code>config set ai.enabled true</code>.
-				</p>
-				<form
-					onsubmit={(event) => {
-						event.preventDefault();
-						void runAgent('ask');
-					}}
-				>
-					<div class="row grow">
-						<label for="agent-goal" class="muted small">Goal</label>
-						<input
-							id="agent-goal"
-							type="text"
-							bind:value={agentGoal}
-							placeholder="e.g. what is the moon phase on 2024-04-08?"
-						/>
+	<TabsPanel value="workspace">
+		<section class="workspace-panel">
+			<div class="chat-scroll" bind:this={chatListEl}>
+				{#if !chatHistoryLoaded}
+					<div class="chat-loading">กำลังโหลดประวัติการสนทนา…</div>
+				{:else if chatMessages.length === 0}
+					<div class="empty-chat">
+						<div class="empty-orb" aria-hidden="true">✦</div>
+						<span class="empty-kicker">WOR Workspace</span>
+						<h2>วันนี้อยากให้ช่วยอะไร?</h2>
+						<p>ถามเป็นภาษาธรรมชาติได้เลย — คำนวณ วางแผน ตรวจสอบระบบ หรือเลือกดูดวงจากวันเกิด</p>
+						<div class="prompt-chips">
+							<button type="button" onclick={() => usePrompt('calculate 6 * 7')}>คำนวณ 6 × 7</button>
+							<button type="button" onclick={() => usePrompt('what is the moon phase on 2024-04-08?')}>
+								ดวงจันทร์ 8 เม.ย. 2024
+							</button>
+							<button type="button" onclick={() => usePrompt('run echo hello from WOR')}>
+								ทดสอบ shell
+							</button>
+						</div>
 					</div>
-					<div class="row" style="margin-top: 8px">
-						<label for="agent-session" class="muted small">Session</label>
-						<input id="agent-session" type="text" bind:value={agentSession} style="width: 160px" />
-						<button class="primary" type="submit" disabled={agentBusy || !agentGoal.trim()}>
-							{agentBusy ? 'Working…' : 'Ask (plan + execute)'}
-						</button>
-						<button type="button" disabled={agentBusy || !agentGoal.trim()} onclick={() => void runAgent('plan')}>
-							Plan only
-						</button>
-					</div>
-				</form>
-				<div class="row" style="margin-top: 8px">
-					<button
-						type="button"
-						onclick={() => {
-							agentGoal = 'calculate 6 * 7';
-							void runAgent('ask');
-						}}
-					>
-					calculate 6 * 7
-					</button>
-					<button
-						type="button"
-						onclick={() => {
-							agentGoal = 'moon phase on 2024-04-08';
-							void runAgent('ask');
-						}}
-					>
-					moon phase on 2024-04-08
-					</button>
-					<button
-						type="button"
-						onclick={() => {
-							agentGoal = 'run echo hello from the agent';
-							void runAgent('ask');
-						}}
-					>
-					echo hello from the agent
-					</button>
-				</div>
-			</div>
-
-			{#if agentCommandOutput}
-				<div class="card">
-					<div class="row">
-						<span class="badge {agentOk ? 'badge-good' : 'badge-bad'}">{agentOk ? 'ok' : 'incomplete'}</span>
-						{#if agentReport}
-							<span class="badge">planner: {agentReport.plan.planner}</span>
-							<span class="badge">session: {agentReport.session}</span>
+				{:else}
+					<div class="chat-messages">
+						{#each chatMessages as message (message.id)}
+							<div class="chat-row {message.role}">
+								{#if message.role === 'assistant'}
+									<div class="avatar assistant" aria-hidden="true">W</div>
+								{/if}
+								<div class="bubble-wrap">
+									<div class="chat-bubble {message.role} {message.ok === false ? 'failed' : ''}">
+										<pre class="chat-text">{message.content}</pre>
+										{#if message.report}
+											<div class="chat-plan">
+												<div class="chat-plan-meta">
+													<span class="badge {stateClass(message.report.ok ? 'succeeded' : 'failed')}">
+														{message.report.ok ? 'สำเร็จ' : 'ไม่ครบทุกขั้นตอน'}
+													</span>
+													<span class="badge">planner: {message.report.plan.planner}</span>
+													<span class="badge">session: {message.report.session}</span>
+												</div>
+												{#if message.report.steps.length > 0}
+													<div class="chat-steps">
+														{#each message.report.steps as step, index (index)}
+															<div class="chat-step">
+																<span class="chat-step-index">{index + 1}</span>
+																<span class="badge {stateClass(step.status ?? (step.ok ? 'succeeded' : 'failed'))}">
+																	{step.status ?? (step.ok ? 'ok' : 'failed')}
+																</span>
+																<code>{step.step.capability}</code>
+																<span class="muted small">{formatCompact(step.step.input)}</span>
+															</div>
+														{/each}
+													</div>
+												{/if}
+												{#if message.report.plan.unresolved.length > 0}
+													<div class="banner-info">
+														ยังไม่เข้าใจ: {message.report.plan.unresolved.join('; ')}
+													</div>
+												{/if}
+												{#if message.report.plan.fallback_reason}
+													<div class="banner-info">
+														External planner ใช้ไม่ได้ ({message.report.plan.fallback_reason}) — ใช้ rule planner แทน
+													</div>
+												{/if}
+											</div>
+										{/if}
+									</div>
+									<div class="chat-actions">
+										{#if message.role === 'assistant'}
+											<button type="button" title="คัดลอกคำตอบ" onclick={() => void copyMessage(message)}>
+												<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+													<rect x="9" y="9" width="11" height="11" rx="2" />
+													<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+												</svg>
+												{copiedMessageId === message.id ? 'คัดลอกแล้ว' : 'คัดลอก'}
+											</button>
+											<button
+												type="button"
+												title="สร้างคำตอบใหม่"
+												disabled={chatBusy}
+												onclick={() => regenerateFrom(message.id)}
+											>
+												<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+													<path d="M21 12a9 9 0 1 1-3-6.7" />
+													<path d="M21 3v6h-6" />
+												</svg>
+												สร้างใหม่
+											</button>
+										{/if}
+									</div>
+								</div>
+								{#if message.role === 'user'}
+									<div class="avatar user" aria-hidden="true">You</div>
+								{/if}
+							</div>
+						{/each}
+						{#if chatBusy}
+							<div class="chat-row assistant">
+								<div class="avatar assistant" aria-hidden="true">W</div>
+								<div class="typing-bubble" aria-label="กำลังคิด">
+									<span></span><span></span><span></span>
+								</div>
+							</div>
 						{/if}
 					</div>
-					<pre style="margin-top: 10px">{agentCommandOutput}</pre>
-				</div>
+				{/if}
+			</div>
+
+			{#if chatError}
+				<div class="banner-error chat-error" role="alert">{chatError}</div>
 			{/if}
 
-			{#if agentReport}
-				<div class="card">
-					<h2>Plan</h2>
-					<div class="scroll-x">
-						<table>
-							<thead>
-								<tr>
-									<th>#</th>
-									<th>Capability</th>
-									<th>Input</th>
-									<th>Status</th>
-									<th>Output / error</th>
-								</tr>
-							</thead>
-							<tbody>
-								{#each agentReport.steps as step, index (index)}
-									<tr>
-										<td class="mono">{index + 1}</td>
-										<td class="mono">{step.step.capability}</td>
-										<td class="mono">{formatCompact(step.step.input)}</td>
-										<td>
-											<span class="badge {stateClass(step.status ?? (step.ok ? 'succeeded' : 'failed'))}">
-												{step.status ?? (step.ok ? 'ok' : 'failed')}
-											</span>
-										</td>
-										<td class="mono">
-											{#if step.error}
-												{step.error}
-											{:else if step.output !== undefined && step.output !== null}
-												{formatCompact(step.output)}
-											{:else}
-												<span class="muted">not executed</span>
-											{/if}
-										</td>
-									</tr>
-								{/each}
-							</tbody>
-						</table>
-					</div>
-					{#if agentReport.plan.unresolved.length > 0}
-						<h3>Unresolved</h3>
-						<ul class="plain">
-							{#each agentReport.plan.unresolved as item, index (index)}
-								<li>{item}</li>
-							{/each}
-						</ul>
-					{/if}
-					{#if agentReport.plan.fallback_reason}
-						<p class="banner-info">
-							External planner was unavailable ({agentReport.plan.fallback_reason}); the rule planner
-							was used instead.
-						</p>
-					{/if}
+			<form
+				class="composer-card"
+				onsubmit={(event) => {
+					event.preventDefault();
+					submitChat();
+				}}
+			>
+				<div class="composer-head">
+					<label for="workspace-input" class="composer-label">Workspace</label>
+					<span class="muted small">session: {chatSession}</span>
 				</div>
-			{/if}
+				<textarea
+					id="workspace-input"
+					class="composer-input"
+					rows="1"
+					bind:value={chatInput}
+					onkeydown={onChatKeydown}
+					placeholder="Ask WOR anything… เช่น calculate 6 * 7 หรือ moon phase on 2024-04-08"
+				></textarea>
+				<div class="composer-toolbar">
+					<div class="composer-tools">
+						<button
+							type="button"
+							class="tool-icon"
+							title="เริ่มแชทใหม่"
+							aria-label="เริ่มแชทใหม่"
+							onclick={newChat}
+						>
+							+
+						</button>
+						<label class="tool-select">
+							<span>Mode</span>
+							<select bind:value={chatMode} aria-label="Mode">
+								<option value="ask">Ask</option>
+								<option value="plan">Plan</option>
+							</select>
+						</label>
+						<label class="tool-select">
+							<span>Model</span>
+							<select bind:value={chatModel} aria-label="Model">
+								<option value="rules">WOR Rules</option>
+								<option value="auto">Auto</option>
+							</select>
+						</label>
+					</div>
+					<Button
+						type="submit"
+						class="send-button"
+						disabled={chatBusy || !chatInput.trim()}
+						aria-label="ส่งข้อความ"
+					>
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<path d="M22 2L11 13" />
+							<path d="M22 2l-7 20-4-9-9-4z" />
+						</svg>
+					</Button>
+				</div>
+			</form>
 		</section>
 	</TabsPanel>
-	</Tabs>
-
-	<footer class="card" style="margin-top: 20px">
-		<div class="row">
-			<span class="muted small">
-				WOR {status?.version ?? ''} · data {status?.data_dir ?? '—'}
-			</span>
-			<span class="spacer" style="flex: 1"></span>
-			{#if tokenActive}
-				<span class="badge badge-good">token set</span>
-				<button onclick={clearToken}>Clear token</button>
-			{:else}
-				<input
-					type="text"
-					class="mono"
-					placeholder="Bearer token (wor_...)"
-					bind:value={tokenInput}
-					style="width: 240px"
-					aria-label="Bearer token"
-				/>
-				<button onclick={applyToken} disabled={!tokenInput.trim()}>Use token</button>
-			{/if}
+			</main>
 		</div>
-	</footer>
+
+		{#if rightOpen}
+			<aside class="context-panel">
+				<div class="panel-head">
+					<span class="panel-title">Context</span>
+					<button
+						type="button"
+						class="panel-close"
+						aria-label="ซ่อนแผง Context"
+						onclick={() => (rightOpen = false)}
+					>
+						×
+					</button>
+				</div>
+
+				{#if status}
+					<div class="panel-card">
+						<div class="panel-label">System</div>
+						<div class="panel-kv"><span>State</span><strong>{status.state}</strong></div>
+						<div class="panel-kv"><span>Mode</span><strong>{status.mode}</strong></div>
+						<div class="panel-kv">
+							<span>Backends</span><strong>{status.backends.healthy}/{status.backends.total} healthy</strong>
+						</div>
+						<div class="panel-kv"><span>Capabilities</span><strong>{status.capabilities}</strong></div>
+						<div class="panel-kv"><span>Tasks</span><strong>{status.tasks.total}</strong></div>
+						<div class="panel-kv">
+							<span>Memory</span><strong>{status.memory.sessions} sessions · {status.memory.messages} msgs</strong>
+						</div>
+						<div class="panel-kv">
+							<span>AI planner</span><strong>{status.ai.enabled ? 'external' : 'rules only'}</strong>
+						</div>
+					</div>
+				{/if}
+
+				<div class="panel-card">
+					<div class="panel-label">Workspace session</div>
+					<div class="panel-row">
+						<input
+							type="text"
+							class="panel-input mono"
+							bind:value={chatSession}
+							onchange={() => void loadChatHistory()}
+							placeholder="session name"
+							aria-label="Workspace session"
+						/>
+						<button type="button" class="panel-btn" onclick={newChat}>New</button>
+					</div>
+					<div class="panel-links">
+						<button type="button" onclick={() => (tab = 'reading')}>ดูดวง / Reading</button>
+						<button type="button" onclick={() => (tab = 'command')}>Command line</button>
+						<button type="button" onclick={() => (tab = 'tasks')}>Tasks</button>
+					</div>
+				</div>
+
+				<div class="panel-card">
+					<div class="panel-label">API token</div>
+					{#if tokenActive}
+						<div class="panel-row">
+							<span class="badge badge-good">token set</span>
+							<button type="button" class="panel-btn" onclick={clearToken}>Clear token</button>
+						</div>
+					{:else}
+						<div class="panel-row">
+							<input
+								type="text"
+								class="panel-input mono"
+								placeholder="Bearer token (wor_...)"
+								bind:value={tokenInput}
+								aria-label="Bearer token"
+							/>
+							<button
+								type="button"
+								class="panel-btn"
+								onclick={applyToken}
+								disabled={!tokenInput.trim()}
+							>
+								Use
+							</button>
+						</div>
+					{/if}
+				</div>
+
+				<div class="panel-foot">
+					WOR {status?.version ?? ''} · data {status?.data_dir ?? '—'}
+				</div>
+			</aside>
+		{/if}
+	</Tabs>
 </div>
