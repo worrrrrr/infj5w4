@@ -24,7 +24,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use wor_astro::AstroBackend;
 use wor_calc::CalcBackend;
-use wor_command::{CommandContext, CommandExtension, CommandRunner, CommandSpec, ShellBackend};
+use wor_command::{
+    CommandContext, CommandExtension, CommandRunner, CommandSpec, FilesBackend, ShellBackend,
+};
 use wor_config::Config;
 use wor_context::ContextStore;
 use wor_event::{Event, EventBus, EventKind};
@@ -466,6 +468,7 @@ impl Core {
         core.register_backend(Arc::new(CalcBackend::new()))?;
         core.register_backend(Arc::new(AstroBackend::new()))?;
         core.register_backend(Arc::new(ShellBackend::embedded()))?;
+        core.register_backend(Arc::new(FilesBackend::embedded()))?;
 
         for external in &config.external_backends {
             if !external.enabled {

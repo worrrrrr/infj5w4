@@ -25,7 +25,7 @@ Evidence bundles from REA CLI inspection are saved under the system temp directo
 | 12 | Appearance themes / font preferences (DeepSeek `theme`) | Ocean/Violet/Emerald/Sunset accent presets persisted in `localStorage` | Done (accent presets; font size not yet) | Browser check (`theme: violet`) |
 | 13 | Events/log inspection | Right panel `Events` tab + full Events page | Done | Existing core events tests |
 | 14 | Plan review / tool cards / approvals (DeepSeek `plan`, `approval`, `tool`, `action-cards`) | Plan steps rendered as cards in chat; approval workflow not yet implemented | Partial | Chat plan step check |
-| 15 | Files/browser/document sidebar panels (DeepSeek sidebar files/terminal/browser/documentpreview) | Terminal implemented; Files/Browser/Document tabs not yet implemented | Not yet | — |
+| 15 | Files/browser/document sidebar panels (DeepSeek sidebar files/terminal/browser/documentpreview) | Terminal + **Files** tab implemented: workspace folder input, directory tree navigation (Up/Refresh), text preview, editable file content with Save/Reset. Backed by embedded `files.list` / `files.read` / `files.write` capabilities with workspace confinement (rejects absolute paths, `..`, and escaping symlinks, hides `.git`/`node_modules`/`target` by default, skips binary previews, caps read/write sizes). Browser/Document preview tabs not yet implemented | Partial (Files done) | Rust unit tests in `crates/command/src/files.rs` + checker steps + browser test (open folder → list `docs`/`hello.txt` → open `hello.txt` → edit → Save → disk content `edited by WOR UI`; navigate `docs` → Up) |
 | 16 | Automations / schedules / jobs (DeepSeek `schedule`, `jobs`; OpenCode automations) | Backend scheduler not yet implemented | Not yet | — |
 | 17 | Subagents / agent teams / worktrees / plugins / skills manager (DeepSeek `subagent`, `worktree`, `plugin-manager`) | Not yet implemented | Not yet | — |
 | 18 | Message feedback / read aloud / token usage footer (DeepSeek `message-feedback`, `read-aloud`) | Not yet implemented | Not yet | — |
@@ -36,7 +36,7 @@ Evidence bundles from REA CLI inspection are saved under the system temp directo
 
 1. a mock OpenAI-compatible provider on a random local port,
 2. a real `wor-server` process with a temporary data directory and env-based AI config,
-3. then checks 16 steps: boot/health, AI config detection, 24 concurrent requests (regression for the Windows non-blocking socket bug), static UI + assets, capabilities, detailed `astro.reading`, rule path `math.evaluate`, AI `chat` path, message persistence, rename, fork, shell exec, and clear.
+3. then checks 20 steps: boot/health, 4 healthy embedded backends, AI config detection, 24 concurrent requests (regression for the Windows non-blocking socket bug), static UI + assets, capabilities, detailed `astro.reading`, rule path `math.evaluate`, AI `chat` path, message persistence, rename, fork, shell exec, clear, and files backend (`files.write` creates a file, `files.read` returns its content, `files.list` lists the directory, path traversal is rejected).
 
 Run:
 
@@ -45,7 +45,7 @@ cargo build -p wor-web --bin wor-server
 node scripts/verify-workspace.mjs
 ```
 
-Latest result: `ALL 16 CHECKS PASSED`.
+Latest result: `ALL 20 CHECKS PASSED`.
 
 ## Other verification commands
 

@@ -199,7 +199,7 @@ fn check_mode_probes_the_api_and_resolves_static_dirs() {
         "{}",
         check.stdout
     );
-    assert!(check.stdout.contains("3 backend(s)"), "{}", check.stdout);
+    assert!(check.stdout.contains("4 backend(s)"), "{}", check.stdout);
     let bundled_build = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/build");
     if bundled_build.join("index.html").is_file() {
         assert!(
@@ -418,7 +418,7 @@ fn server_process_serves_authenticated_api_and_static_site() {
     assert_eq!(health.status, 200);
     let health = json_body(&health);
     assert_eq!(health["overall"], "healthy");
-    assert_eq!(health["backends"].as_array().unwrap().len(), 3);
+    assert_eq!(health["backends"].as_array().unwrap().len(), 4);
 
     let denied = post(
         &addr,

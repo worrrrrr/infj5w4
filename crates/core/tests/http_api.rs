@@ -287,8 +287,8 @@ fn http_api_serves_health_status_commands_and_tasks() {
     assert_eq!(status["name"], "WOR");
     assert_eq!(status["state"], "running");
     assert_eq!(status["mode"], "autonomous");
-    assert_eq!(status["backends"]["total"], 3);
-    assert_eq!(status["backends"]["healthy"], 3);
+    assert_eq!(status["backends"]["total"], 4);
+    assert_eq!(status["backends"]["healthy"], 4);
     // Without a token the default anonymous role (operator) applies over HTTP.
     assert_eq!(status["principal"]["name"], "anonymous");
     assert_eq!(status["principal"]["role"], "operator");
@@ -299,7 +299,7 @@ fn http_api_serves_health_status_commands_and_tasks() {
     assert_eq!(health.status, 200);
     let health: SystemHealth = serde_json::from_value(health.json()).unwrap();
     assert_eq!(health.overall, HealthState::Healthy);
-    assert_eq!(health.backends.len(), 3);
+    assert_eq!(health.backends.len(), 4);
     assert!(
         health
             .backends
@@ -317,7 +317,12 @@ fn http_api_serves_health_status_commands_and_tasks() {
         .collect();
     assert_eq!(
         ids,
-        vec!["embedded.astro", "embedded.calc", "embedded.shell"]
+        vec![
+            "embedded.astro",
+            "embedded.calc",
+            "embedded.files",
+            "embedded.shell"
+        ]
     );
     let capabilities = get(addr, "/api/capabilities", None).json();
     let caps = capabilities.as_array().unwrap();
@@ -744,6 +749,7 @@ fn remote_backend_executes_over_rpc_and_isolates_failures() {
         vec![
             "embedded.astro",
             "embedded.calc",
+            "embedded.files",
             "embedded.shell",
             "remote.echo"
         ]

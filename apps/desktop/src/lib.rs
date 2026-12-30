@@ -778,7 +778,7 @@ mod tests {
     #[test]
     fn snapshot_and_actions_go_through_the_core() {
         let (mut app, _dir) = app_for_tests();
-        assert_eq!(app.snapshot.backends.len(), 3);
+        assert_eq!(app.snapshot.backends.len(), 4);
         assert!(app.snapshot.capabilities.len() >= 6);
         assert_eq!(app.snapshot.status["state"], "running");
         assert!(app.snapshot.warnings.is_empty());
@@ -844,7 +844,7 @@ mod tests {
         core.initialize().unwrap();
         let agent = wor_agent::attach(&core);
         let report = headless_report(&core, &agent).unwrap();
-        assert!(report.contains("3 backend(s)"), "{report}");
+        assert!(report.contains("4 backend(s)"), "{report}");
         assert!(report.contains("task(s)"), "{report}");
         core.shutdown().unwrap();
         drop(core);

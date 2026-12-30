@@ -128,7 +128,11 @@ async function main() {
     check('server boots and /api/health responds', ready);
 
     const status = await (await fetch(`${base}/api/status`)).json();
-    check('status reports healthy embedded backends', status.backends.healthy === 3, JSON.stringify(status.backends));
+    check(
+      'status reports 4 healthy embedded backends',
+      status.backends.healthy === 4 && status.backends.total === 4,
+      JSON.stringify(status.backends)
+    );
     check(
       'AI chat provider is configured and detected',
       status.ai.chat_configured === true && status.ai.model === 'verify-model',
@@ -205,6 +209,43 @@ async function main() {
 
     const cleared = await command('memory clear verify-fork');
     check('memory clear works', cleared.ok && cleared.data.cleared === true, cleared.output);
+
+    // Files backend: real list/read/write confined to a workspace root.
+    const workspaceWrite = await command(
+      `run files.write ${JSON.stringify(JSON.stringify({ root: dataDir, path: 'notes/verify.txt', content: 'hello files' }))}`
+    );
+    check(
+      'files.write creates a file in the workspace',
+      workspaceWrite.ok &&
+        workspaceWrite.data?.output?.created === true &&
+        workspaceWrite.data?.output?.path === 'notes/verify.txt',
+      JSON.stringify(workspaceWrite.data?.output)
+    );
+    const workspaceRead = await command(
+      `run files.read ${JSON.stringify(JSON.stringify({ root: dataDir, path: 'notes/verify.txt' }))}`
+    );
+    check(
+      'files.read returns the written content',
+      workspaceRead.ok && workspaceRead.data?.output?.content === 'hello files' && workspaceRead.data?.output?.size === 11,
+      JSON.stringify(workspaceRead.data?.output)
+    );
+    const workspaceList = await command(
+      `run files.list ${JSON.stringify(JSON.stringify({ root: dataDir }))}`
+    );
+    check(
+      'files.list shows the notes directory',
+      workspaceList.ok &&
+        workspaceList.data?.output?.entries?.some((e) => e.name === 'notes' && e.kind === 'dir'),
+      JSON.stringify(workspaceList.data?.output?.entries)
+    );
+    const workspaceEscape = await command(
+      `run files.read ${JSON.stringify(JSON.stringify({ root: dataDir, path: '../outside.txt' }))}`
+    );
+    check(
+      'files.read rejects path traversal',
+      !workspaceEscape.ok && /inside the workspace/.test(workspaceEscape.output),
+      workspaceEscape.output
+    );
 
     console.log(`\nALL ${steps.length} CHECKS PASSED`);
   } catch (err) {

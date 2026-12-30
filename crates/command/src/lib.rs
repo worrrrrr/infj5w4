@@ -5,10 +5,12 @@
 //! typed lines, and the core executes them against the same [`CommandRunner`].
 
 mod command;
+pub mod files;
 mod runner;
 mod shell;
 
 pub use command::{Command, CommandError, parse_input, quote_arg, tokenize_line};
+pub use files::FilesBackend;
 pub use model::CommandResponse;
 pub use runner::{
     CommandContext, CommandExtension, CommandRunner, CommandSpec, execute_argv, execute_line,
