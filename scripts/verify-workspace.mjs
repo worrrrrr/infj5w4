@@ -238,6 +238,75 @@ async function main() {
       afterReject.output
     );
 
+    // Automations / schedules: persisted commands triggered by the core ticker.
+    const schedulesEmpty = await command('schedule list');
+    check(
+      'schedule list starts empty',
+      schedulesEmpty.ok && Array.isArray(schedulesEmpty.data) && schedulesEmpty.data.length === 0,
+      schedulesEmpty.output
+    );
+    const scheduleBad = await command(
+      'schedule add bad {"command":"schedule list","every_secs":5}'
+    );
+    check(
+      'schedule rejects recursive schedule commands',
+      !scheduleBad.ok && /recursion/.test(scheduleBad.output),
+      scheduleBad.output
+    );
+    const scheduleOnce = await command(
+      'schedule add verify-once {"command":"run math.evaluate expression=6*7","in_secs":1}'
+    );
+    check(
+      'schedule add stores a one-shot automation',
+      scheduleOnce.ok &&
+        scheduleOnce.data?.name === 'verify-once' &&
+        scheduleOnce.data?.enabled === true &&
+        scheduleOnce.data?.runs === 0,
+      scheduleOnce.output
+    );
+    let ticked = null;
+    for (let i = 0; i < 40; i += 1) {
+      const listed = await command('schedule list');
+      ticked = listed.data?.find((item) => item.name === 'verify-once');
+      if (ticked && ticked.runs >= 1 && ticked.last_ok !== null && ticked.last_ok !== undefined) break;
+      await sleep(200);
+    }
+    check(
+      'schedule ticker runs the one-shot command and records output',
+      ticked?.runs === 1 &&
+        ticked?.last_ok === true &&
+        ticked?.last_output === '42' &&
+        ticked?.enabled === false,
+      JSON.stringify(ticked)
+    );
+    const scheduleRepeat = await command(
+      'schedule add verify-repeat {"command":"run math.evaluate expression=2+2","every_secs":60}'
+    );
+    check('schedule add stores a recurring automation', scheduleRepeat.ok, scheduleRepeat.output);
+    const scheduleRun = await command('schedule run verify-repeat');
+    check(
+      'schedule run executes a schedule immediately',
+      scheduleRun.ok &&
+        scheduleRun.output === '4' &&
+        scheduleRun.data?.schedule?.runs === 1 &&
+        scheduleRun.data?.schedule?.last_output === '4',
+      scheduleRun.output
+    );
+    const scheduleRemoved = await command('schedule remove verify-repeat');
+    check(
+      'schedule remove deletes an automation',
+      scheduleRemoved.ok && scheduleRemoved.data?.removed === true,
+      scheduleRemoved.output
+    );
+    const scheduleFinal = await command('schedule list');
+    check(
+      'schedule list shows only the remaining one-shot automation',
+      scheduleFinal.ok &&
+        scheduleFinal.data?.length === 1 &&
+        scheduleFinal.data?.[0]?.name === 'verify-once',
+      JSON.stringify(scheduleFinal.data?.map((item) => item.name))
+    );
+
     const chat = await command('chat สวัสดี --session=verify-chat');
     check(
       'real AI path: chat calls OpenAI-compatible provider',

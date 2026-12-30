@@ -16,8 +16,11 @@ wor-command.workspace = true
 wor-agent.workspace = true
 wor-event.workspace = true
 wor-config.workspace = true
+wor-interface.workspace = true
 eframe.workspace = true
 serde_json.workspace = true
+tao = "0.38"
+wry = "0.58"
 
 [dev-dependencies]
 tempfile.workspace = true

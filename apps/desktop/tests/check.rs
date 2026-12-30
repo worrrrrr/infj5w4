@@ -262,3 +262,52 @@ fn invalid_configuration_fails_cleanly_before_starting() {
     assert!(failed.stderr.contains("error:"), "{}", failed.stderr);
     assert!(failed.stdout.is_empty(), "{}", failed.stdout);
 }
+
+#[test]
+fn check_workspace_serves_the_built_web_ui_from_the_desktop_shell() {
+    let data = tempfile::tempdir().unwrap();
+    let ui = tempfile::tempdir().unwrap();
+    fs::write(
+        ui.path().join("index.html"),
+        "<!doctype html><html><head><script src=\"/_app/immutable/start.js\"></script></head><body><div id=\"app\"></div></body></html>",
+    )
+    .unwrap();
+    let data_arg = data_dir_arg(data.path());
+    let ui_arg = data_dir_arg(ui.path());
+    let check = ok(&[
+        "--check-workspace",
+        "--data-dir",
+        &data_arg,
+        "--static-dir",
+        &ui_arg,
+    ]);
+    assert!(
+        check.stdout.contains("desktop workspace ready"),
+        "{}",
+        check.stdout
+    );
+    assert!(check.stdout.contains(ui_arg.as_str()), "{}", check.stdout);
+    assert!(check.stdout.contains("4 backends"), "{}", check.stdout);
+
+    let json = ok(&[
+        "--check-workspace",
+        "--json",
+        "--data-dir",
+        &data_arg,
+        "--static-dir",
+        &ui_arg,
+    ])
+    .json();
+    assert_eq!(json["ok"], true);
+    assert!(
+        json["workspace"]
+            .as_str()
+            .unwrap()
+            .contains("desktop workspace ready")
+    );
+
+    let help = ok(&["--help"]);
+    assert!(help.stdout.contains("--check-workspace"), "{}", help.stdout);
+    assert!(help.stdout.contains("--static-dir"), "{}", help.stdout);
+    assert!(help.stdout.contains("--egui"), "{}", help.stdout);
+}

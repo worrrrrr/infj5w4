@@ -1072,3 +1072,134 @@ fn command_responses_serialize_uniformly() {
     assert_eq!(value["output"], "nope");
     assert_eq!(value["data"]["why"], "test");
 }
+
+#[test]
+fn schedule_commands_manage_one_shot_and_recurring_automations() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+
+    let empty = core.execute_line(&ctx, "schedule list");
+    assert!(empty.ok);
+    assert_eq!(empty.output, "no schedules");
+
+    // Validation errors.
+    for bad in [
+        r#"schedule add bad {"command":"run math.evaluate expression=1+1"}"#,
+        r#"schedule add bad {"command":"run math.evaluate expression=1+1","every_secs":0}"#,
+        r#"schedule add bad {"command":"schedule list","every_secs":5}"#,
+        r#"schedule add bad {"every_secs":5}"#,
+        r#"schedule add bad name {"command":"run math.evaluate expression=1+1","every_secs":5}"#,
+    ] {
+        let response = core.execute_line(&ctx, bad);
+        assert!(!response.ok, "expected failure for: {bad}");
+    }
+
+    // Add a recurring schedule and reject duplicates.
+    let added = core.execute_line(
+        &ctx,
+        r#"schedule add hourly {"command":"run math.evaluate expression=6*7","every_secs":3600}"#,
+    );
+    assert!(added.ok, "{}", added.output);
+    assert_eq!(added.data["name"], "hourly");
+    assert_eq!(added.data["every_secs"], 3600);
+    assert_eq!(added.data["enabled"], true);
+    let duplicate = core.execute_line(
+        &ctx,
+        r#"schedule add hourly {"command":"run math.evaluate expression=1+1","every_secs":10}"#,
+    );
+    assert!(!duplicate.ok);
+    assert!(duplicate.output.contains("already exists"));
+
+    // Manual run executes the command synchronously and records the result.
+    let ran = core.execute_line(&ctx, "schedule run hourly");
+    assert!(ran.ok, "{}", ran.output);
+    assert_eq!(ran.output, "42");
+    assert_eq!(ran.data["ok"], true);
+    let listed = core.execute_line(&ctx, "schedule list");
+    assert!(listed.ok);
+    assert!(listed.output.contains("hourly"), "{}", listed.output);
+    assert!(listed.output.contains("3600s"), "{}", listed.output);
+    assert!(listed.output.contains("ok"), "{}", listed.output);
+    let list_json = core.execute_line(&ctx, "schedule list");
+    assert_eq!(list_json.data[0]["runs"], 1);
+    assert_eq!(list_json.data[0]["last_ok"], true);
+    assert_eq!(list_json.data[0]["last_output"], "42");
+
+    // Add a one-shot schedule, remove it, and verify removal errors afterwards.
+    let once = core.execute_line(
+        &ctx,
+        r#"schedule add later {"command":"run math.evaluate expression=2+2","in_secs":3600}"#,
+    );
+    assert!(once.ok, "{}", once.output);
+    assert!(once.data.get("every_secs").is_none());
+    let removed = core.execute_line(&ctx, "schedule remove later");
+    assert!(removed.ok, "{}", removed.output);
+    assert_eq!(removed.data["removed"], true);
+    assert!(!core.execute_line(&ctx, "schedule remove later").ok);
+    assert!(!core.execute_line(&ctx, "schedule run later").ok);
+
+    // Schedules survive a core restart.
+    core.shutdown().unwrap();
+    drop(core);
+    let reopened = Core::bootstrap(test_config(dir.path())).unwrap();
+    reopened.initialize().unwrap();
+    let persisted = reopened.schedules();
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0].name, "hourly");
+    assert_eq!(persisted[0].command, "run math.evaluate expression=6*7");
+    assert_eq!(persisted[0].every_secs, Some(3600));
+    assert_eq!(persisted[0].runs, 1);
+    reopened.shutdown().unwrap();
+}
+
+#[test]
+fn schedule_ticker_runs_one_shot_and_recurring_schedules() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+
+    let once = core.execute_line(
+        &ctx,
+        r#"schedule add once {"command":"run math.evaluate expression=6*7","in_secs":1}"#,
+    );
+    assert!(once.ok, "{}", once.output);
+    let repeat = core.execute_line(
+        &ctx,
+        r#"schedule add repeat {"command":"run math.evaluate expression=2+2","every_secs":1}"#,
+    );
+    assert!(repeat.ok, "{}", repeat.output);
+
+    // Wait for the background ticker to fire both schedules.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let schedules = core.schedules();
+        let once = schedules.iter().find(|s| s.name == "once").unwrap();
+        let repeat = schedules.iter().find(|s| s.name == "repeat").unwrap();
+        if once.runs >= 1 && repeat.runs >= 2 {
+            assert!(!once.enabled, "one-shot schedule disables itself");
+            assert_eq!(once.last_ok, Some(true));
+            assert_eq!(once.last_output.as_deref(), Some("42"));
+            assert!(repeat.enabled);
+            assert_eq!(repeat.last_ok, Some(true));
+            assert_eq!(repeat.last_output.as_deref(), Some("4"));
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "schedules did not fire in time: {schedules:?}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+
+    // A ScheduleTriggered event is recorded for automatic runs.
+    let events = core.execute_line(&ctx, "events --limit=50");
+    assert!(
+        events.output.contains("schedule_triggered"),
+        "{}",
+        events.output
+    );
+    core.shutdown().unwrap();
+}

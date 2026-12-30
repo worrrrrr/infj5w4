@@ -1,7 +1,7 @@
 //! Built-in WOR commands. Every interface executes these through the same
 //! `CommandRunner` implementation on the core.
 
-use crate::{Core, lock_rw};
+use crate::{Core, Schedule, lock_mutex, lock_rw, schedules};
 use serde::Serialize;
 use serde_json::{Value, json};
 use wor_command::{
@@ -73,6 +73,11 @@ fn builtin_specs() -> Vec<CommandSpec> {
             "memory",
             "memory <sessions|show|rename|fork|clear> ...",
             "Inspect, rename, fork or clear agent session memory",
+        ),
+        CommandSpec::new(
+            "schedule",
+            "schedule <add|list|remove|run> ...",
+            "Manage automations: run a command later (in_secs) or on an interval (every_secs)",
         ),
         CommandSpec::new("whoami", "whoami", "Show the current principal"),
     ]
@@ -192,6 +197,7 @@ impl CommandRunner for Core {
             "config" => self.cmd_config(ctx, command),
             "token" => self.cmd_token(ctx, command),
             "memory" => self.cmd_memory(ctx, command),
+            "schedule" => self.cmd_schedules(ctx, command),
             "whoami" => self.cmd_whoami(ctx),
             other => {
                 let extensions = lock_rw(&self.inner.extensions).clone();
@@ -906,6 +912,225 @@ impl Core {
             }
             other => CommandResponse::err(format!(
                 "unknown memory subcommand '{other}'. usage: memory <sessions|show|rename|fork|clear> ..."
+            )),
+        }
+    }
+
+    fn cmd_schedules(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        let sub = command.arg(0).unwrap_or("list");
+        match sub {
+            "list" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let list = lock_mutex(&self.inner.schedules).clone();
+                let text = if list.is_empty() {
+                    "no schedules".to_string()
+                } else {
+                    let mut text = format!(
+                        "{:<18} {:<10} {:<22} {:<6} {:<5} {}",
+                        "NAME", "EVERY", "NEXT RUN", "LAST", "RUNS", "COMMAND"
+                    );
+                    for item in &list {
+                        let every = item
+                            .every_secs
+                            .map(|secs| format!("{secs}s"))
+                            .unwrap_or_else(|| "once".to_string());
+                        let last = match item.last_ok {
+                            Some(true) => "ok",
+                            Some(false) => "failed",
+                            None => "-",
+                        };
+                        text.push_str(&format!(
+                            "\n{:<18} {:<10} {:<22} {:<6} {:<5} {}",
+                            item.name,
+                            every,
+                            format_ts(item.next_run_ms),
+                            last,
+                            item.runs,
+                            item.command
+                        ));
+                    }
+                    text
+                };
+                CommandResponse::ok_data(text, to_value(&list))
+            }
+            "add" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg(
+                        "schedule add <name> {\"command\":\"...\",\"every_secs\":60|\"in_secs\":30}",
+                    );
+                };
+                let name = name.trim();
+                if name.is_empty()
+                    || name.len() > 48
+                    || !name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                {
+                    return CommandResponse::err(
+                        "invalid schedule name: use 1-48 ascii letters, digits, '_' or '-'",
+                    );
+                }
+                if command.args.len() < 3 {
+                    return missing_arg(
+                        "schedule add <name> {\"command\":\"...\",\"every_secs\":60|\"in_secs\":30}",
+                    );
+                }
+                let input = match parse_input(&command.args[2..]) {
+                    Ok(input) => input,
+                    Err(err) => return CommandResponse::err(format!("error: {err}")),
+                };
+                let command_text = input
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if command_text.is_empty() {
+                    return CommandResponse::err(
+                        "schedule definition needs a non-empty string field 'command'",
+                    );
+                }
+                let lowered = command_text.to_ascii_lowercase();
+                if lowered == "schedule" || lowered.starts_with("schedule ") {
+                    return CommandResponse::err(
+                        "a schedule cannot invoke the 'schedule' command (recursion is not allowed)",
+                    );
+                }
+                let every_secs = input.get("every_secs").and_then(Value::as_u64);
+                let in_secs = input.get("in_secs").and_then(Value::as_u64);
+                if every_secs.is_none() && in_secs.is_none() {
+                    return CommandResponse::err(
+                        "schedule definition needs 'every_secs' (recurring) or 'in_secs' (one-shot)",
+                    );
+                }
+                if every_secs == Some(0) || in_secs == Some(0) {
+                    return CommandResponse::err("every_secs and in_secs must be greater than 0");
+                }
+                let now = wor_model::now_ms();
+                let delay_secs = in_secs.or(every_secs).unwrap_or(1);
+                let schedule = Schedule {
+                    name: name.to_string(),
+                    command: command_text.to_string(),
+                    every_secs,
+                    next_run_ms: now + (delay_secs as i64) * 1000,
+                    created_at_ms: now,
+                    last_run_ms: None,
+                    last_ok: None,
+                    last_output: None,
+                    runs: 0,
+                    enabled: true,
+                };
+                {
+                    let mut guard = lock_mutex(&self.inner.schedules);
+                    if guard.iter().any(|item| item.name == schedule.name) {
+                        return CommandResponse::err(format!(
+                            "schedule '{}' already exists",
+                            schedule.name
+                        ));
+                    }
+                    guard.push(schedule.clone());
+                }
+                schedules::persist_current(&self.inner);
+                let when = match (every_secs, in_secs) {
+                    (Some(every), Some(delay)) => format!("every {every}s (first run in {delay}s)"),
+                    (Some(every), None) => format!("every {every}s"),
+                    (None, Some(delay)) => format!("once in {delay}s"),
+                    (None, None) => unreachable!(),
+                };
+                CommandResponse::ok_data(
+                    format!(
+                        "scheduled '{}' ({when}): {}",
+                        schedule.name, schedule.command
+                    ),
+                    to_value(&schedule),
+                )
+            }
+            "remove" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg("schedule remove <name>");
+                };
+                let removed = {
+                    let mut guard = lock_mutex(&self.inner.schedules);
+                    let before = guard.len();
+                    guard.retain(|item| item.name != name);
+                    guard.len() != before
+                };
+                if !removed {
+                    return CommandResponse::err(format!("schedule '{name}' not found"));
+                }
+                schedules::persist_current(&self.inner);
+                CommandResponse::ok_data(
+                    format!("removed schedule '{name}'"),
+                    json!({"name": name, "removed": true}),
+                )
+            }
+            "run" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg("schedule run <name>");
+                };
+                let Some(schedule) = lock_mutex(&self.inner.schedules)
+                    .iter()
+                    .find(|item| item.name == name)
+                    .cloned()
+                else {
+                    return CommandResponse::err(format!("schedule '{name}' not found"));
+                };
+                let response = self.execute_line(&CommandContext::local(), &schedule.command);
+                let ok = response.ok;
+                let output = schedules::truncate_output(&response.output);
+                let now = wor_model::now_ms();
+                let updated = {
+                    let mut guard = lock_mutex(&self.inner.schedules);
+                    if let Some(item) = guard.iter_mut().find(|item| item.name == name) {
+                        item.last_run_ms = Some(now);
+                        item.last_ok = Some(ok);
+                        item.last_output = Some(output.clone());
+                        item.runs += 1;
+                        if let Some(every) = item.every_secs {
+                            if item.next_run_ms <= now {
+                                item.next_run_ms = now + (every as i64) * 1000;
+                            }
+                        } else {
+                            item.enabled = false;
+                        }
+                        Some(item.clone())
+                    } else {
+                        None
+                    }
+                };
+                schedules::persist_current(&self.inner);
+                self.publish_event(
+                    wor_event::EventKind::ScheduleTriggered,
+                    json!({
+                        "name": name,
+                        "command": schedule.command,
+                        "ok": ok,
+                        "output": output,
+                        "manual": true,
+                    }),
+                );
+                match updated {
+                    Some(item) => CommandResponse::ok_data(
+                        response.output.clone(),
+                        json!({"schedule": item, "ok": ok, "output": response.output}),
+                    ),
+                    None => {
+                        CommandResponse::err(format!("schedule '{name}' was removed while running"))
+                    }
+                }
+            }
+            other => CommandResponse::err(format!(
+                "unknown schedule action '{other}'. usage: schedule <add|list|remove|run> ..."
             )),
         }
     }

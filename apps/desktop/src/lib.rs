@@ -6,6 +6,9 @@
 //! from window creation so a headless summary ([`headless_report`]) can verify
 //! the startup path on machines without a display.
 
+pub mod workspace;
+pub use workspace::{run_workspace, workspace_report};
+
 use std::time::{Duration, Instant};
 use wor_agent::{AgentRuntime, RunReport};
 use wor_command::CommandContext;

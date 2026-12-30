@@ -1505,6 +1505,78 @@ ul.plain li {
 	outline-offset: 1px;
 }
 
+/* Automations panel */
+.schedule-seconds {
+	flex: 0 0 74px;
+	width: 74px;
+}
+
+select.panel-input {
+	background: #0d141e;
+	color: var(--text);
+}
+
+.schedule-list {
+	display: flex;
+	flex-direction: column;
+	gap: 7px;
+	margin-top: 9px;
+}
+
+.schedule-item {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 9px;
+	border-radius: 10px;
+	background: rgba(148, 163, 184, 0.05);
+	border: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.schedule-top {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 7px;
+}
+
+.schedule-name {
+	font-size: 12.5px;
+	font-weight: 700;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.schedule-meta {
+	font-size: 11px;
+	color: var(--text-muted);
+}
+
+.schedule-command {
+	display: block;
+	padding: 5px 7px;
+	border-radius: 7px;
+	background: rgba(6, 10, 16, 0.65);
+	color: #cfe0f7;
+	font-size: 11px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.schedule-output {
+	margin: 0;
+	padding: 5px 7px;
+	border-radius: 7px;
+	background: rgba(6, 10, 16, 0.45);
+	color: #9fb4cc;
+	font-size: 10.5px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	max-height: 110px;
+	overflow-y: auto;
+}
+
 /* Command palette */
 .palette-dialog[data-slot="dialog-content"] {
 	width: min(620px, calc(100vw - 32px));

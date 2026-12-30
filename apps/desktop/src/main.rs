@@ -14,7 +14,10 @@ use wor_core::{Core, VERSION};
 struct Options {
     config: Option<PathBuf>,
     data_dir: Option<PathBuf>,
+    static_dir: Option<PathBuf>,
     check: bool,
+    check_workspace: bool,
+    egui: bool,
     json: bool,
     help: bool,
     version: bool,
@@ -34,7 +37,10 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
         match arg.as_str() {
             "--config" => options.config = Some(PathBuf::from(take("--config")?)),
             "--data-dir" => options.data_dir = Some(PathBuf::from(take("--data-dir")?)),
+            "--static-dir" => options.static_dir = Some(PathBuf::from(take("--static-dir")?)),
             "--check" => options.check = true,
+            "--check-workspace" => options.check_workspace = true,
+            "--egui" => options.egui = true,
             "--json" => options.json = true,
             "-h" | "--help" => options.help = true,
             "-V" | "--version" => options.version = true,
@@ -43,6 +49,8 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
                     options.config = Some(PathBuf::from(v));
                 } else if let Some(v) = other.strip_prefix("--data-dir=") {
                     options.data_dir = Some(PathBuf::from(v));
+                } else if let Some(v) = other.strip_prefix("--static-dir=") {
+                    options.static_dir = Some(PathBuf::from(v));
                 } else {
                     return Err(format!("unknown argument '{other}' (try --help)"));
                 }
@@ -63,12 +71,19 @@ USAGE:
 OPTIONS:
     --config <path>     Config file (env: WOR_CONFIG)
     --data-dir <path>   Data directory (env: WOR_DATA_DIR)
-    --check             Run a headless startup check (no window) and exit
-    --json              With --check, print the summary as JSON
+    --static-dir <path> Built web UI directory (default: apps/web/ui/build)
+    --check             Run a headless core/agent check (no window) and exit
+    --check-workspace   Headless check of the desktop workspace shell (server + UI) and exit
+    --egui              Use the legacy egui interface instead of the workspace window
+    --json              With --check/--check-workspace, print JSON
     -h, --help          Show this help
     -V, --version       Show the version
 
-TABS:
+WORKSPACE (default):
+    Native window (WebView2 / WebKitGTK / WKWebView) hosting the WOR workspace UI
+    (Workspace chat, Reading, Command, Tasks, Files, Automations, Terminal).
+
+LEGACY EGUI TABS (--egui):
     Overview | Backends | Capabilities | Tasks | Events | Command | Agent
 "#
     );
@@ -116,7 +131,30 @@ fn run() -> Result<i32, String> {
         return Ok(0);
     }
 
-    let result = wor_desktop::run(Arc::clone(&core), Arc::clone(&agent)).map_err(|e| e.to_string());
+    if options.check_workspace {
+        let summary = wor_desktop::workspace_report(&core, options.static_dir.clone())?;
+        if options.json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": true,
+                    "workspace": summary,
+                    "version": VERSION,
+                }))
+                .unwrap_or_else(|_| summary.clone())
+            );
+        } else {
+            println!("{summary}");
+        }
+        core.shutdown().map_err(|e| e.to_string())?;
+        return Ok(0);
+    }
+
+    let result = if options.egui {
+        wor_desktop::run(Arc::clone(&core), Arc::clone(&agent)).map_err(|e| e.to_string())
+    } else {
+        wor_desktop::run_workspace(Arc::clone(&core), options.static_dir.clone())
+    };
     let shutdown = core.shutdown().map_err(|e| e.to_string());
     result?;
     shutdown?;

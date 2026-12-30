@@ -13,6 +13,7 @@ mod api;
 mod commands;
 mod error;
 mod external;
+mod schedules;
 mod tasks;
 
 use serde_json::{Value, json};
@@ -40,6 +41,7 @@ use wor_storage::Storage;
 
 pub use error::CoreError;
 pub use external::{ProcessBackend, RemoteBackend};
+pub use schedules::Schedule;
 pub use tasks::TaskOutcome;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -139,6 +141,8 @@ pub(crate) struct CoreInner {
     pub(crate) handles: Mutex<HashMap<String, Arc<tasks::TaskSlot>>>,
     pub(crate) round_robin: Mutex<HashMap<String, usize>>,
     pub(crate) startup_warnings: RwLock<Vec<String>>,
+    pub(crate) schedules: Mutex<Vec<schedules::Schedule>>,
+    pub(crate) schedule_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl CoreInner {
@@ -445,6 +449,7 @@ impl Core {
         let security = SecurityManager::load(&data_dir.join("security.json"))?;
         let events = EventBus::new(config.storage.event_history);
         let workers = config.scheduler.workers;
+        let schedules = schedules::load(&storage);
 
         let inner = Arc::new(CoreInner {
             config: RwLock::new(config.clone()),
@@ -462,6 +467,8 @@ impl Core {
             handles: Mutex::new(HashMap::new()),
             round_robin: Mutex::new(HashMap::new()),
             startup_warnings: RwLock::new(Vec::new()),
+            schedules: Mutex::new(schedules),
+            schedule_worker: Mutex::new(None),
         });
         let core = Self { inner };
 
@@ -585,6 +592,7 @@ impl Core {
             self.inner.initialize_backend(&entry);
         }
         self.inner.scheduler.start(Arc::downgrade(&self.inner));
+        schedules::start(&self.inner);
         self.inner.emit(
             EventKind::SystemStarted,
             json!({
@@ -623,6 +631,7 @@ impl Core {
             return Ok(());
         }
         self.inner.emit(EventKind::SystemStopping, json!({}));
+        schedules::stop(&self.inner);
         self.inner.scheduler.shutdown(&self.inner);
         for entry in self.inner.entries_sorted() {
             let id = entry.descriptor.id.clone();
@@ -686,6 +695,11 @@ impl Core {
 
     pub fn data_dir(&self) -> PathBuf {
         self.inner.data_dir.clone()
+    }
+
+    /// Persisted schedules (automations) in creation order.
+    pub fn schedules(&self) -> Vec<Schedule> {
+        lock_mutex(&self.inner.schedules).clone()
     }
 
     pub fn config_path(&self) -> PathBuf {

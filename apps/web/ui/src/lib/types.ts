@@ -121,6 +121,19 @@ export type TerminalLine = { id: string; kind: 'cmd' | 'out' | 'err'; text: stri
 
 export type ModelReport = { models?: string[]; default?: string };
 
+export type ScheduleItem = {
+	name: string;
+	command: string;
+	every_secs?: number | null;
+	next_run_ms: number;
+	created_at_ms: number;
+	last_run_ms?: number | null;
+	last_ok?: boolean | null;
+	last_output?: string | null;
+	runs: number;
+	enabled: boolean;
+};
+
 export type ComposerAction =
 	| 'attach-file'
 	| 'new-chat'

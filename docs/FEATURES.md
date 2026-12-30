@@ -28,7 +28,9 @@ Evidence bundles from REA CLI inspection are saved under the system temp directo
 | 15 | Files/browser/document sidebar panels (DeepSeek sidebar files/terminal/browser/documentpreview) | Terminal + **Files** tab implemented: workspace folder input, directory tree navigation (Up/Refresh), text preview, editable file content with Save/Reset. Backed by embedded `files.list` / `files.read` / `files.write` capabilities with workspace confinement (rejects absolute paths, `..`, and escaping symlinks, hides `.git`/`node_modules`/`target` by default, skips binary previews, caps read/write sizes). Browser/Document preview tabs not yet implemented | Partial (Files done) | Rust unit tests in `crates/command/src/files.rs` + checker steps + browser test (open folder → list `docs`/`hello.txt` → open `hello.txt` → edit → Save → disk content `edited by WOR UI`; navigate `docs` → Up) |
 | 16 | Automations / schedules / jobs (DeepSeek `schedule`, `jobs`; OpenCode automations) | Backend scheduler not yet implemented | Not yet | — |
 | 17 | Subagents / agent teams / worktrees / plugins / skills manager (DeepSeek `subagent`, `worktree`, `plugin-manager`) | Not yet implemented | Not yet | — |
-| 18 | Message feedback / read aloud / token usage footer (DeepSeek `message-feedback`, `read-aloud`) | Not yet implemented | Not yet | — |
+| 18 | Message feedback / read aloud / token usage footer (DeepSeek `message-feedback`, `read-aloud`) | Not yet implemented | Not yet | - |
+| 19 | Native desktop app shell (DeepSeek Electron; OpenCode Desktop native window + Svelte UI) | `wor-desktop` default mode starts an in-process loopback HTTP API/static server and opens the built WOR workspace UI in a native WebView window (`tao` + `wry`: WebView2 on Windows, WebKitGTK on Linux, WKWebView on macOS). Legacy egui UI kept behind `--egui`; `--check-workspace` verifies the shell headlessly without creating a window; `--static-dir`/`WOR_STATIC_DIR` select the UI build | Done | Rust tests (`workspace::resolves_ui_dir_priority`, CLI `--check-workspace` with temp static dir), headless checker `node scripts/verify-desktop.mjs` (4 checks, no window), plus a one-off manual launch verified via WebView2 DevTools target (`title: WOR · Dashboard`, URL = embedded loopback server) |
+| 20 | Automations / schedules / jobs (DeepSeek `schedule`, `jobs`; OpenCode automations) | `schedule add <name> {"command":"...","every_secs":N}` / `in_secs` one-shot, `schedule list`, `schedule run <name>`, `schedule remove <name>`; persisted in redb KV across restarts; core background ticker executes commands as local admin, records `last_ok`/`last_output`/`runs`, disables one-shots, emits `schedule_triggered` events; recursion blocked; UI **Automations** side-panel tab (add, list, run now, remove) | Done | Rust tests (`schedule_commands_manage_one_shot_and_recurring_automations`, `schedule_ticker_runs_one_shot_and_recurring_schedules`), checker steps (8 schedule checks), UI build/browser |
 
 ## Automated end-to-end checker
 
@@ -36,7 +38,7 @@ Evidence bundles from REA CLI inspection are saved under the system temp directo
 
 1. a mock OpenAI-compatible provider on a random local port,
 2. a real `wor-server` process with a temporary data directory and env-based AI config,
-3. then checks 28 steps: boot/health, 4 healthy embedded backends, AI config detection, 24 concurrent requests (regression for the Windows non-blocking socket bug), static UI + assets, capabilities, detailed `astro.reading`, rule path `math.evaluate`, plan review (`plan` pending → `approve` executes → consumed; re-plan → `reject` → cannot approve), AI `chat` path, provider `models` catalog, `chat --model --effort` override, message persistence (4 messages), rename, fork, shell exec, clear, and files backend (`files.write` creates a file, `files.read` returns its content, `files.list` lists the directory, path traversal is rejected).
+3. then checks 36 steps: boot/health, 4 healthy embedded backends, AI config detection, 24 concurrent requests (regression for the Windows non-blocking socket bug), static UI + assets, capabilities, detailed `astro.reading`, rule path `math.evaluate`, plan review (`plan` pending → `approve` executes → consumed; re-plan → `reject` → cannot approve), automations (`schedule list/add/remove/run`, recursion rejection, background ticker firing one-shot with recorded output), AI `chat` path, provider `models` catalog, `chat --model --effort` override, message persistence (4 messages), rename, fork, shell exec, clear, and files backend (`files.write` creates a file, `files.read` returns its content, `files.list` lists the directory, path traversal is rejected).
 
 The web UI is split into components (`apps/web/ui/src/lib/components/`) and shared utilities (`src/lib/types.ts`, `src/lib/format.ts`); the route file only orchestrates layout/state/API calls.
 
@@ -47,7 +49,7 @@ cargo build -p wor-web --bin wor-server
 node scripts/verify-workspace.mjs
 ```
 
-Latest result: `ALL 28 CHECKS PASSED`.
+Latest result: `ALL 36 CHECKS PASSED`.
 
 ## Other verification commands
 

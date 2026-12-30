@@ -45,6 +45,7 @@
 		type TabId,
 		type ThemeId
 	} from '#lib/types.ts';
+	import AutomationsPanel from '#lib/components/AutomationsPanel.svelte';
 	import ChatThread from '#lib/components/ChatThread.svelte';
 	import CommandPalette from '#lib/components/CommandPalette.svelte';
 	import CommandPanel from '#lib/components/CommandPanel.svelte';
@@ -1164,6 +1165,7 @@
 						<TabsTab value="context">Context</TabsTab>
 						<TabsTab value="sessions">Sessions</TabsTab>
 						<TabsTab value="files">Files</TabsTab>
+						<TabsTab value="automations">Automations</TabsTab>
 						<TabsTab value="terminal">Terminal</TabsTab>
 						<TabsTab value="events">Events</TabsTab>
 					</TabsList>
@@ -1196,6 +1198,10 @@
 
 					<TabsPanel value="files">
 						<FilesPanel />
+					</TabsPanel>
+
+					<TabsPanel value="automations">
+						<AutomationsPanel onrefresh={() => refreshAll(true)} />
 					</TabsPanel>
 
 					<TabsPanel value="terminal">

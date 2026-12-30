@@ -33,7 +33,7 @@ WOR is a modular, local-first orchestration system written in Rust. It combines 
 | `apps/cli` | `wor-cli` | `wor` CLI/TUI/server command and `wor-worker` backend process |
 | `apps/web` | `wor-web` | `wor-server` HTTP/JSON server and static host for the web UI |
 | `apps/web/ui` | `wor-ui` | SvelteKit single-page web UI |
-| `apps/desktop` | `wor-desktop` | `wor-desktop` native application (library + binary, eframe/egui) |
+| `apps/desktop` | `wor-desktop` | Native desktop app: WebView window hosting the WOR workspace UI (`tao` + `wry`), legacy egui UI via `--egui` |
 
 ## Requirements
 
@@ -105,14 +105,32 @@ npm run dev
 
 ### Desktop app
 
+Build the web UI first (`npm run build` in `apps/web/ui`, or point `--static-dir` / `WOR_STATIC_DIR` at a built directory), then launch the native desktop workspace:
+
 ```sh
 cargo run -p wor-desktop --bin wor-desktop
 ```
 
-For a headless startup check (no window or display server required):
+`wor-desktop` opens a native window (WebView2 on Windows, WebKitGTK on Linux, WKWebView on macOS) hosting the in-process workspace API + the built WOR workspace UI — chat with real models, Reading, Files, Automations, Terminal and the rest of the web UI. The core, HTTP server and webview run in one process; the server binds an ephemeral loopback port.
+
+Options:
+- `--data-dir <path>` / `--config <path>` — same data/config as other frontends (default: shared WOR data directory).
+- `--static-dir <path>` — serve a specific built UI directory instead of `apps/web/ui/build`.
+- `--egui` — use the legacy egui interface (Overview, Reading, Backends, Capabilities, Tasks, Events, Command, Agent) if the WebView runtime is unavailable.
+- `--check-workspace` — headless check of the desktop shell: starts the embedded server and verifies `GET /` returns the built UI and `/api/status` returns WOR status (supports `--json`).
+
+Headless startup checks (no window or display server required):
 
 ```sh
 cargo run -p wor-desktop --bin wor-desktop -- --check --json
+cargo run -p wor-desktop --bin wor-desktop -- --check-workspace --json
+```
+
+Neither `--check` nor `--check-workspace` creates a window or WebView. The automated desktop headless checker spawns both modes and verifies the embedded server + built UI + custom `--static-dir` without popping up anything:
+
+```sh
+cargo build -p wor-desktop
+node scripts/verify-desktop.mjs
 ```
 
 ## Built-in capabilities
@@ -166,6 +184,7 @@ events [--limit=N]                  Show recent events
 config show|get|set|init|path ...   Inspect or update configuration
 token create|list|revoke ...        Manage API tokens (admin)
 memory sessions|show|rename|fork|clear ...  Inspect, rename, fork or clear agent memory
+schedule list|add|run|remove ...      Manage persisted automations (every_secs / in_secs)
 ask <goal> [--session=name]         Plan and execute a goal with the agent
 plan <goal> [--session=name]        Show the agent's plan without executing; kept pending for review
 approve [--session=name]            Execute the pending plan created by `plan`
@@ -184,7 +203,7 @@ The Svelte web UI provides a three-column workspace modeled after modern agent d
 - **Left rail** — Workspace, ดูดวง / Reading, Command, Tasks (badge = currently queued/running tasks only, hidden when idle), Capabilities, Backends, Events, Overview; collapsible and resizable with persisted widths.
 - **Workspace chat** — conversation history per session, plan steps, copy / regenerate message actions, prompt chips and attachments. `Mode` is `Build` (execute tools with the rules planner), `Chat` (real OpenAI-compatible model) or `Plan` (plan only, no execution). In Plan mode the returned plan is held pending and shown as a review card with **อนุมัติ & รัน** (`approve --session=...`) and **ปฏิเสธ** (`reject --session=...`) buttons. `Model` is populated from the provider's real `GET /models` catalog and `Effort` (`Auto`/`Low`/`Medium`/`High`) is sent as `reasoning_effort` to the provider.
 - **Composer `+` menu** — `Add`: File (attach a text file ≤ 256 KB into the message), Plan mode (toggle, with a blue Plan chip), New chat; `Commands`: Models (refresh catalog), Export JSON, Clear, Status.
-- **Side panel** — Context (system status, appearance themes, quick actions, API token), Sessions (search, rename, fork, archive, export JSON, clear), **Files** (workspace folder picker, directory navigation, text preview, editor with Save/Reset backed by `files.list`/`files.read`/`files.write`), Terminal (`shell.exec` with command history), and Events.
+- **Side panel** — Context (system status, appearance themes, quick actions, API token), Sessions (search, rename, fork, archive, export JSON, clear), **Files** (workspace folder picker, directory navigation, text preview, editor with Save/Reset backed by `files.list`/`files.read`/`files.write`), **Automations** (add one-shot/recurring `schedule` entries, Run now, Remove; state refreshes automatically), Terminal (`shell.exec` with command history), and Events.
 - **Command palette** — `Ctrl/Cmd+K` to jump to any page/session or run actions (new chat, focus composer, refresh, toggle side panel).
 - **Themes** — Ocean, Violet, Emerald and Sunset accent presets persisted in `localStorage`.
 - **Structure** — the UI is split into Svelte components under `apps/web/ui/src/lib/components/` (`Composer`, `ChatThread`, `ReadingPanel`, `FilesPanel`, `TerminalPanel`, `ContextPanel`, `SessionsPanel`, `CommandPanel`, `OverviewPanel`, `CommandPalette`) plus utilities `#lib/types.ts` and `#lib/format.ts`; `routes/+page.svelte` keeps layout, state and API orchestration.
@@ -261,11 +280,18 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --no-fail-fast
 ```
 
-End-to-end workspace checker (starts a mock AI provider + real `wor-server` and asserts 28 steps, including model catalog/overrides, plan review, and the files backend):
+End-to-end workspace checker (starts a mock AI provider + real `wor-server` and asserts 36 steps, including model catalog/overrides, plan review, automations, and the files backend):
 
 ```sh
 cargo build -p wor-web --bin wor-server
 node scripts/verify-workspace.mjs
+```
+
+Headless desktop checker (never opens a window):
+
+```sh
+cargo build -p wor-desktop
+node scripts/verify-desktop.mjs
 ```
 
 See `docs/FEATURES.md` for the reference-app reverse-engineering notes and feature checklist.
