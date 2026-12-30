@@ -124,7 +124,22 @@ cargo run -p wor-desktop --bin wor-desktop -- --check --json
 | `astro.moon` | `embedded.astro` | same as above | Moon position, phase, illumination |
 | `astro.planets` | `embedded.astro` | same as above | Mercury through Neptune |
 | `astro.chart` | `embedded.astro` | same as above | Combined chart |
+| `astro.western` | `embedded.astro` | `{"date": "...", "latitude": 13.75, "longitude": 100.5, "house_system": "porphyry"}` | Detailed tropical natal chart: 10 planets + nodes, Asc/MC/IC/DSC, Porphyry/Equal/Whole-Sign houses, dignities, aspects with orbs and applying/separating, element/modality/hemisphere balance, chart ruler, Moon phase |
+| `astro.vedic` | `embedded.astro` | same as above + optional `"as_of": "YYYY-MM-DD"` | Detailed sidereal/Jyotish chart: approximate Lahiri ayanamsa, rashis, 27 nakshatras with padas, navamsa (D9), whole-sign bhavas, dignity, Vimshottari mahadashas/antardashas |
+| `astro.bazi` | `embedded.astro` | same as above + optional `"gender": "male\|female"`, `"solar_time": true`, `"day_boundary": "zi\|midnight"` | Detailed Four Pillars: solar-term year/month pillars, day/hour pillars, hidden stems, Ten Gods, Na Yin, five-element balance, day-master strength, favorable elements, 10-year luck pillars |
+| `astro.humandesign` | `embedded.astro` | same as above | Detailed Human Design bodygraph: Personality and Design (Sun 88° arc) activations for 13 bodies, 64-gate mapping with line/color/tone/base, complete channels, defined centers, type, strategy, authority, profile, definition, incarnation cross, not-self theme |
 | `shell.exec` | `embedded.shell` | `{"command": "..."}` | Runs a shell command with captured stdout/stderr |
+
+Detailed reading inputs accept ISO datetimes with a UTC offset (for example `1990-05-15T14:30:00+07:00`). If `latitude`/`longitude` are omitted, 0°/0° is assumed and the output marks `location.assumed = true`. The astronomy engine is low-precision (Sun/Moon/planets from standard truncated series; approximate Lahiri ayanamsa and mean lunar node), suitable for chart exploration rather than precision ephemerides.
+
+Example detailed readings:
+
+```sh
+wor --json run astro.bazi '{"date":"1990-05-15T14:30:00+07:00","gender":"male","latitude":13.75,"longitude":100.5}'
+wor --json run astro.vedic '{"date":"1990-05-15T14:30:00+07:00","latitude":13.75,"longitude":100.5}'
+wor --json run astro.western '{"date":"1990-05-15T14:30:00+07:00","latitude":13.75,"longitude":100.5}'
+wor --json run astro.humandesign '{"date":"1990-05-15T14:30:00+07:00","latitude":13.75,"longitude":100.5}'
+```
 
 CLI shorthand accepts either `key=value` arguments or an inline JSON object.
 

@@ -106,7 +106,41 @@ pub struct Moment {
     pub utc: String,
 }
 
-fn format_utc_from_jd(jd: f64) -> String {
+/// A parsed birth moment that keeps both the local civil clock time (as written
+/// in the input, before any UTC offset) and the UTC Julian Day. Detailed
+/// astrology systems (BaZi hour pillars, Human Design design time, house
+/// cusps) need both representations.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BirthMoment {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+    /// Offset written in the input (`+07:00` = +420 minutes). Defaults to 0.
+    pub offset_minutes: f64,
+    /// Julian Day of the local wall-clock date/time (offset not applied).
+    pub local_julian_day: f64,
+    /// Julian Day in UTC (offset applied).
+    pub julian_day: f64,
+    /// Canonical UTC timestamp label.
+    pub utc: String,
+}
+
+impl BirthMoment {
+    /// Local wall-clock hours including fractional minutes/seconds.
+    pub fn local_hours(&self) -> f64 {
+        self.hour as f64 + self.minute as f64 / 60.0 + self.second as f64 / 3600.0
+    }
+}
+
+pub fn utc_from_jd(jd: f64) -> String {
+    format_utc_from_jd(jd)
+}
+
+/// Split a Julian Day into civil date/time components (proleptic Gregorian).
+pub fn civil_datetime_from_jd(jd: f64) -> (i32, u32, u32, u32, u32, u32) {
     let z = (jd + 0.5).floor();
     let frac = jd + 0.5 - z;
     let mut secs = (frac * 86_400.0).round() as i64;
@@ -116,9 +150,14 @@ fn format_utc_from_jd(jd: f64) -> String {
         days += 1;
     }
     let (y, m, d) = civil_from_days(days - 2_440_588);
-    let h = secs / 3600;
-    let mi = (secs % 3600) / 60;
-    let s = secs % 60;
+    let h = (secs / 3600) as u32;
+    let mi = ((secs % 3600) / 60) as u32;
+    let s = (secs % 60) as u32;
+    (y, m, d, h, mi, s)
+}
+
+fn format_utc_from_jd(jd: f64) -> String {
+    let (y, m, d, h, mi, s) = civil_datetime_from_jd(jd);
     format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
 }
 
@@ -138,21 +177,57 @@ pub fn moment_from_unix(unix_secs: i64) -> Moment {
 /// optional `Z` or `±HH:MM` offset). A date without a time is evaluated at
 /// 12:00 UT. `None`/empty means the current UTC instant.
 pub fn parse_moment(input: Option<&str>) -> Result<Moment, String> {
-    let text = match input {
-        Some(s) if !s.trim().is_empty() => s.trim().to_string(),
+    let birth = parse_birth_moment(input)?;
+    Ok(Moment {
+        julian_day: birth.julian_day,
+        utc: birth.utc,
+    })
+}
+
+/// Parse an explicit date/datetime string (see [`parse_moment`]).
+pub fn parse_moment_text(text: &str) -> Result<Moment, String> {
+    let birth = parse_birth_moment_text(text)?;
+    Ok(Moment {
+        julian_day: birth.julian_day,
+        utc: birth.utc,
+    })
+}
+
+/// Parse a date/datetime string keeping the local wall-clock components.
+/// `None`/empty means the current UTC instant (offset 0).
+pub fn parse_birth_moment(input: Option<&str>) -> Result<BirthMoment, String> {
+    match input {
+        Some(s) if !s.trim().is_empty() => parse_birth_moment_text(s),
         _ => {
             let secs = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
-            return Ok(moment_from_unix(secs));
+            let days = secs.div_euclid(86_400);
+            let day_secs = secs.rem_euclid(86_400);
+            let (year, month, day) = civil_from_days(days);
+            let hour = (day_secs / 3600) as u32;
+            let minute = ((day_secs % 3600) / 60) as u32;
+            let second = (day_secs % 60) as u32;
+            let local_julian_day = julian_day(year, month, day, day_secs as f64 / 3600.0);
+            Ok(BirthMoment {
+                year,
+                month,
+                day,
+                hour,
+                minute,
+                second,
+                offset_minutes: 0.0,
+                local_julian_day,
+                julian_day: local_julian_day,
+                utc: format_utc_from_jd(local_julian_day),
+            })
         }
-    };
-    parse_moment_text(&text)
+    }
 }
 
-/// Parse an explicit date/datetime string (see [`parse_moment`]).
-pub fn parse_moment_text(text: &str) -> Result<Moment, String> {
+/// Parse an explicit date/datetime string into local components plus UTC JD.
+pub fn parse_birth_moment_text(text: &str) -> Result<BirthMoment, String> {
     let text = text.trim();
     let (date_part, time_part) = match text.find(['T', 't', ' ']) {
         Some(idx) => (text[..idx].trim(), Some(text[idx + 1..].trim())),
@@ -191,15 +266,28 @@ pub fn parse_moment_text(text: &str) -> Result<Moment, String> {
         ));
     }
 
-    let (hour, minute, second, offset_minutes) = match time_part.filter(|t| !t.is_empty()) {
+    let (hour_f, minute_f, second_f, offset_minutes) = match time_part.filter(|t| !t.is_empty()) {
         Some(tp) => parse_time(tp)?,
         None => (12.0, 0.0, 0.0, 0.0),
     };
-    let ut_hours = hour + minute / 60.0 + second / 3600.0 - offset_minutes / 60.0;
-    let jd = julian_day(year, month, day, ut_hours);
-    Ok(Moment {
-        julian_day: jd,
-        utc: format_utc_from_jd(jd),
+    let local_hours = hour_f + minute_f / 60.0 + second_f / 3600.0;
+    let local_julian_day = julian_day(year, month, day, local_hours);
+    let utc_jd = julian_day(year, month, day, local_hours - offset_minutes / 60.0);
+    let hour = (local_hours.floor() as u32) % 24;
+    let minute_total = ((local_hours * 60.0).round() as u32) % 1440;
+    let minute = minute_total % 60;
+    let second = ((local_hours * 3600.0).round() as u32) % 60;
+    Ok(BirthMoment {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        offset_minutes,
+        local_julian_day,
+        julian_day: utc_jd,
+        utc: format_utc_from_jd(utc_jd),
     })
 }
 
@@ -522,6 +610,215 @@ pub fn planet_positions(jd: f64) -> Vec<PlanetPosition> {
             }
         })
         .collect()
+}
+
+/// Signed angular difference `a - b` wrapped to `(-180, 180]`.
+pub fn angle_diff(a: f64, b: f64) -> f64 {
+    let d = (a - b) % 360.0;
+    if d > 180.0 {
+        d - 360.0
+    } else if d <= -180.0 {
+        d + 360.0
+    } else {
+        d
+    }
+}
+
+/// Mean obliquity of the ecliptic in degrees (IAU 2006 approximation).
+pub fn obliquity(jd: f64) -> f64 {
+    let t = (jd - 2_451_545.0) / 36_525.0;
+    23.439_291_1 - 0.013_004_167 * t - 1.64e-7 * t * t + 5.04e-7 * t * t * t
+}
+
+/// Greenwich Mean Sidereal Time in degrees.
+pub fn gmst_deg(jd: f64) -> f64 {
+    let t = (jd - 2_451_545.0) / 36_525.0;
+    normalize(
+        280.460_618_37 + 360.985_647_366_29 * (jd - 2_451_545.0) + 0.000_387_933 * t * t
+            - t * t * t / 38_710_000.0,
+    )
+}
+
+/// Local sidereal time in degrees (east longitude positive).
+pub fn local_sidereal_deg(jd: f64, longitude: f64) -> f64 {
+    normalize(gmst_deg(jd) + longitude)
+}
+
+/// Tropical ecliptic longitude of the Midheaven (MC).
+pub fn midheaven_longitude(jd: f64, longitude: f64) -> f64 {
+    let lst = local_sidereal_deg(jd, longitude).to_radians();
+    normalize(atan2d(
+        lst.sin(),
+        lst.cos() * obliquity(jd).to_radians().cos(),
+    ))
+}
+
+/// Tropical ecliptic longitude of the Ascendant.
+pub fn ascendant_longitude(jd: f64, latitude: f64, longitude: f64) -> f64 {
+    let lst = local_sidereal_deg(jd, longitude).to_radians();
+    let eps = obliquity(jd).to_radians();
+    let lat = latitude.to_radians();
+    let y = lst.cos();
+    let x = -(lst.sin() * eps.cos() + lat.tan() * eps.sin());
+    normalize(atan2d(y, x))
+}
+
+/// Mean longitude of the lunar ascending node (Rahu) in degrees.
+pub fn mean_node_longitude(jd: f64) -> f64 {
+    let t = (jd - 2_451_545.0) / 36_525.0;
+    normalize(125.044_52 - 1_934.136_261 * t + 0.002_070_8 * t * t + t * t * t / 450_000.0)
+}
+
+/// Low-precision geocentric longitude of Pluto (JPL approximate elements).
+pub fn pluto_longitude(jd: f64) -> f64 {
+    let t = (jd - 2_451_545.0) / 36_525.0;
+    let a = 39.482_116_75 - 0.000_315_96 * t;
+    let e = 0.248_827_3 + 0.000_051_7 * t;
+    let i = 17.140_012_06 + 0.000_048_18 * t;
+    let l = 238.929_038_33 + 145.207_805_15 * t;
+    let peri = 224.068_916_29 + 0.004_018_7 * t;
+    let node = 110.303_936_84 - 0.011_834_82 * t;
+    let m = normalize(l - peri);
+    let w = peri - node;
+    let (xh, yh, _) = heliocentric(node, i, w, a, e, m);
+
+    let d = jd - 2_451_543.5;
+    let ws = 282.9404 + 4.70935e-5 * d;
+    let ms = 356.0470 + 0.985_600_258_5 * d;
+    let e_sun = 0.016_709 - 1.151e-9 * d;
+    let (xs, ys, _) = heliocentric(0.0, 0.0, ws, 1.0, e_sun, ms);
+    normalize(atan2d(yh + ys, xh + xs))
+}
+
+/// A detailed solar-system body position used by the Western, Vedic and
+/// Human Design calculators.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BodyPosition {
+    pub name: &'static str,
+    pub longitude: f64,
+    pub latitude: f64,
+    pub speed: f64,
+    pub retrograde: bool,
+}
+
+fn body_longitude_at(jd: f64, name: &str) -> f64 {
+    match name {
+        "Sun" => sun_longitude(jd),
+        "Moon" => moon_position(jd).0,
+        "North Node" => mean_node_longitude(jd),
+        "South Node" => normalize(mean_node_longitude(jd) + 180.0),
+        "Pluto" => pluto_longitude(jd),
+        other => planet_positions(jd)
+            .into_iter()
+            .find(|p| p.name == other)
+            .map(|p| p.longitude)
+            .unwrap_or(0.0),
+    }
+}
+
+/// Geocentric tropical longitudes, latitudes and daily motion for the Sun,
+/// Moon, Mercury through Neptune, Pluto and the mean lunar nodes.
+pub fn all_body_positions(jd: f64) -> Vec<BodyPosition> {
+    const NAMES: [&str; 12] = [
+        "Sun",
+        "Moon",
+        "Mercury",
+        "Venus",
+        "Mars",
+        "Jupiter",
+        "Saturn",
+        "Uranus",
+        "Neptune",
+        "Pluto",
+        "North Node",
+        "South Node",
+    ];
+    NAMES
+        .into_iter()
+        .map(|name| {
+            let longitude = normalize(body_longitude_at(jd, name));
+            let before = body_longitude_at(jd - 0.5, name);
+            let after = body_longitude_at(jd + 0.5, name);
+            let speed = angle_diff(normalize(after), normalize(before));
+            let latitude = if name == "Moon" {
+                moon_position(jd).1
+            } else {
+                0.0
+            };
+            let retrograde = speed < 0.0 && !matches!(name, "Sun" | "Moon")
+                || matches!(name, "North Node" | "South Node");
+            BodyPosition {
+                name,
+                longitude,
+                latitude,
+                speed,
+                retrograde,
+            }
+        })
+        .collect()
+}
+
+/// Find the Julian Day (UT) when the Sun reaches `target_lon` in `year`.
+/// `target_lon` follows the 12 Chinese solar-term boundaries starting at
+/// 315° (Li Chun). For 285° (Xiao Han) the returned moment is in January of
+/// the following year.
+pub fn find_solar_term(year: i32, target_lon: f64) -> f64 {
+    let (year_offset, month, day) = match target_lon.round() as i32 {
+        315 => (0, 2, 4),
+        345 => (0, 3, 6),
+        15 => (0, 4, 5),
+        45 => (0, 5, 6),
+        75 => (0, 6, 6),
+        105 => (0, 7, 7),
+        135 => (0, 8, 8),
+        165 => (0, 9, 8),
+        195 => (0, 10, 8),
+        225 => (0, 11, 7),
+        255 => (0, 12, 7),
+        285 => (1, 1, 6),
+        _ => (0, 2, 4),
+    };
+    let center = julian_day(year + year_offset, month, day, 12.0);
+    let f = |jd: f64| angle_diff(sun_longitude(jd), target_lon);
+    let mut lo = center - 8.0;
+    let mut hi = center + 8.0;
+    let flo = f(lo);
+    let fhi = f(hi);
+    if flo.signum() == fhi.signum() {
+        // Fall back to a wider scan if the rough date was off.
+        lo = center - 20.0;
+        hi = center + 20.0;
+        let mut previous_jd = lo;
+        let mut previous_f = f(previous_jd);
+        let mut found = false;
+        for step in 1..=160 {
+            let jd = lo + step as f64 * 0.25;
+            let value = f(jd);
+            if previous_f.signum() != value.signum() {
+                lo = previous_jd;
+                hi = jd;
+                found = true;
+                break;
+            }
+            previous_jd = jd;
+            previous_f = value;
+        }
+        if !found {
+            return center;
+        }
+    }
+    let mut flo = f(lo);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        let fmid = f(mid);
+        if flo.signum() != fmid.signum() {
+            hi = mid;
+        } else {
+            lo = mid;
+            flo = fmid;
+        }
+    }
+    0.5 * (lo + hi)
 }
 
 #[cfg(test)]

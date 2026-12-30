@@ -302,6 +302,26 @@ fn astro_capability(clause_lower: &str) -> Option<&'static str> {
         "planet", "planets", "mercury", "venus", "mars", "jupiter", "saturn", "uranus", "neptune",
     ];
     let chart_words = ["chart", "natal", "birth"];
+    let vedic_words = ["vedic", "jyotish", "nakshatra", "dasha", "sidereal"];
+    let western_words = ["western"];
+    if contains_word(clause_lower, "bazi")
+        || clause_lower.contains("八字")
+        || clause_lower.contains("four pillars")
+    {
+        return Some("astro.bazi");
+    }
+    if vedic_words.iter().any(|w| contains_word(clause_lower, w)) {
+        return Some("astro.vedic");
+    }
+    if western_words.iter().any(|w| contains_word(clause_lower, w)) {
+        return Some("astro.western");
+    }
+    if clause_lower.contains("human design")
+        || contains_word(clause_lower, "humandesign")
+        || contains_word(clause_lower, "bodygraph")
+    {
+        return Some("astro.humandesign");
+    }
     let moon_words = ["moon", "phase"];
     let sun_words = [
         "sun",
@@ -503,6 +523,12 @@ fn capability_hint(capability: &str) -> &'static str {
         "astro.sun" | "astro.moon" | "astro.planets" | "astro.chart" => {
             r#"{"date": "YYYY-MM-DD"} (optional, defaults to now)"#
         }
+        "astro.western" | "astro.vedic" | "astro.humandesign" => {
+            r#"{"date": "YYYY-MM-DDTHH:MM:SS±HH:MM", "latitude": 13.75, "longitude": 100.5}"#
+        }
+        "astro.bazi" => {
+            r#"{"date": "YYYY-MM-DDTHH:MM:SS±HH:MM", "gender": "male|female", "longitude": 100.5}"#
+        }
         _ => r#"{"...":"capability-specific input"}"#,
     }
 }
@@ -693,6 +719,10 @@ mod tests {
             "astro.moon",
             "astro.planets",
             "astro.chart",
+            "astro.western",
+            "astro.vedic",
+            "astro.bazi",
+            "astro.humandesign",
         ]
         .into_iter()
         .map(str::to_string)
@@ -749,6 +779,16 @@ mod tests {
         );
         assert_eq!(plan.steps[0].capability, "astro.chart");
         assert_eq!(plan.steps[0].input["date"], "2000-01-01T12:00:00Z");
+
+        let plan = rule_plan("bazi chart on 1990-05-15", &caps(), None);
+        assert_eq!(plan.steps[0].capability, "astro.bazi");
+        assert_eq!(plan.steps[0].input["date"], "1990-05-15");
+        let plan = rule_plan("vedic chart on 1990-05-15", &caps(), None);
+        assert_eq!(plan.steps[0].capability, "astro.vedic");
+        let plan = rule_plan("western chart on 1990-05-15", &caps(), None);
+        assert_eq!(plan.steps[0].capability, "astro.western");
+        let plan = rule_plan("human design on 1990-05-15", &caps(), None);
+        assert_eq!(plan.steps[0].capability, "astro.humandesign");
     }
 
     #[test]
