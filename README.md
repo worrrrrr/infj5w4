@@ -127,12 +127,12 @@ cargo run -p wor-desktop --bin wor-desktop -- --check --json
 cargo run -p wor-desktop --bin wor-desktop -- --check-workspace --json
 ```
 
-Neither `--check`, `--check-workspace` nor `--serve-workspace` creates a window or WebView. The automated desktop headless checker verifies the embedded server + built UI + custom `--static-dir`, then starts `--serve-workspace` (with a mock OpenAI-compatible provider in its config) and drives the built workspace UI through a **headless Edge/Chrome (CDP)** browser: Build-mode chat (`succeeded: 42`), Plan review approve (`succeeded: 4`), Chat-mode reply with token usage footer, message feedback like→dislike, read-aloud control, permission confirmation + Read Only block / Workspace Write allow in Terminal, tool-approval Ask mode + Approvals allow, Subagents tab child-session run + agent team run, Worktrees tab create/remove, Plugins tab skill toggle + plugin install + alias run, MCP tab add + Test + remove, image attachment thumbnail + vision reply, Docs PDF/DOCX preview, Sessions JSON import, Settings config load + custom instructions save + shortcuts, Automations add/tick/remove, Files list + open `README.md`, Docs Markdown preview, Browser tab fetch, and Reading (4 sections) — no visible window opens:
+Neither `--check`, `--check-workspace` nor `--serve-workspace` creates a window or WebView. The automated desktop headless checker verifies the embedded server + built UI + custom `--static-dir`, then starts `--serve-workspace` (with a mock OpenAI-compatible provider in its config) and drives the built workspace UI through a **headless Edge/Chrome (CDP)** browser: Build-mode chat (`succeeded: 42`), Plan review approve (`succeeded: 4`), Chat-mode reply with token usage footer, message feedback like→dislike, read-aloud control, permission confirmation + Read Only block / Workspace Write allow in Terminal, tool-approval Ask mode + Approvals allow, Subagents tab child-session run + agent team run, Worktrees tab create/remove, Plugins tab skill toggle + plugin install + alias run, MCP tab add + Test + OAuth login/complete/logout + remove, image attachment thumbnail + vision reply, Docs PDF/DOCX preview, Sessions JSON import, Settings config load + custom instructions save + shortcuts, Automations add/tick/remove, Files list + open `README.md`, Docs Markdown preview, Browser tab fetch, and Reading (4 sections) — no visible window opens:
 
 ```sh
 cargo build -p wor-desktop
 node scripts/verify-desktop.mjs
-# ALL 39 DESKTOP HEADLESS CHECKS PASSED (no window opened)
+# ALL 42 DESKTOP HEADLESS CHECKS PASSED (no window opened)
 ```
 
 ## Built-in capabilities
@@ -199,7 +199,7 @@ skills list|show|enable|disable|install|remove ...  Discover/install/toggle/remo
 plugin list|show|enable|disable|install|remove ...  Manage command-alias plugins (manifest commands map)
 session export|import ...             Export a session as JSON or import session JSON (--session, --replace)
 settings get|set|shortcuts ...         Custom instructions (injected into AI chat prompts) and keyboard shortcuts
-mcp list|add|test|tools|call|remove|enable|disable ...  Manage MCP HTTP connectors and call their tools
+mcp list|add|test|tools|call|login|complete|account|logout|remove|enable|disable ...  Manage MCP HTTP connectors (OAuth PKCE login + account storage) and call their tools
 ask <goal> [--session=name]         Plan and execute a goal with the agent
 plan <goal> [--session=name]        Show the agent's plan without executing; kept pending for review
 approve [--session=name]            Execute the pending plan created by `plan`
@@ -296,7 +296,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --no-fail-fast
 ```
 
-End-to-end workspace checker (starts a mock AI provider + real `wor-server` and asserts 136 steps, including subagents, agent teams, git worktrees, skills/plugins, MCP connectors, session import/export, settings, vision image attachments, PDF/DOCX document preview, model catalog/overrides, token usage, message feedback, plan review, permission presets, tool approvals, automations, files and browser backends):
+End-to-end workspace checker (starts a mock AI provider + real `wor-server` and asserts 142 steps, including subagents, agent teams, git worktrees, skills/plugins, MCP connectors, MCP OAuth PKCE login/refresh/logout, session import/export, settings, vision image attachments, PDF/DOCX document preview, model catalog/overrides, token usage, message feedback, plan review, permission presets, tool approvals, automations, files and browser backends):
 
 ```sh
 cargo build -p wor-web --bin wor-server
@@ -308,7 +308,7 @@ Headless desktop checker (never opens a window; also drives the real workspace U
 ```sh
 cargo build -p wor-desktop
 node scripts/verify-desktop.mjs
-# ALL 39 DESKTOP HEADLESS CHECKS PASSED (no window opened)
+# ALL 42 DESKTOP HEADLESS CHECKS PASSED (no window opened)
 ```
 
 Headless desktop UAT journey (same windowless `--serve-workspace` + headless Edge CDP; Settings custom instructions → Chat reply → usage footer → like → file attachment → read-aloud → Reading):

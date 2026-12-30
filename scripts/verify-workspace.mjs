@@ -42,7 +42,76 @@ const mockProvider = createServer((req, res) => {
       res.end(html);
       return;
     }
-    if (req.method === 'POST' && req.url === '/mcp') {
+    if (req.method === 'GET' && req.url === '/.well-known/oauth-authorization-server') {
+      const origin = `http://${req.headers.host}`;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          issuer: origin,
+          authorization_endpoint: `${origin}/authorize`,
+          token_endpoint: `${origin}/token`,
+          registration_endpoint: `${origin}/register`,
+          scopes_supported: ['mcp:echo']
+        })
+      );
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/register') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({ client_id: 'verify-oauth-client', client_secret: 'verify-oauth-secret' })
+      );
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/token') {
+      const form = new URLSearchParams(body);
+      if (form.get('grant_type') === 'refresh_token') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            access_token: 'verify-oauth-token-2',
+            refresh_token: 'verify-oauth-refresh-2',
+            token_type: 'Bearer',
+            expires_in: 3600,
+            scope: 'mcp:echo'
+          })
+        );
+        return;
+      }
+      if (
+        form.get('grant_type') !== 'authorization_code' ||
+        form.get('code') !== 'verify-code-123' ||
+        form.get('client_id') !== 'verify-oauth-client' ||
+        form.get('client_secret') !== 'verify-oauth-secret' ||
+        String(form.get('code_verifier') ?? '').length < 43
+      ) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'invalid_grant' }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          access_token: 'verify-oauth-token',
+          refresh_token: 'verify-oauth-refresh-1',
+          token_type: 'Bearer',
+          expires_in: 3600,
+          scope: 'mcp:echo'
+        })
+      );
+      return;
+    }
+    if (req.method === 'POST' && (req.url === '/mcp' || req.url === '/mcp-oauth')) {
+      if (
+        req.url === '/mcp-oauth' &&
+        !['Bearer verify-oauth-token', 'Bearer verify-oauth-token-2'].includes(
+          req.headers.authorization
+        )
+      ) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'missing bearer token' }));
+        return;
+      }
       let rpc = {};
       try {
         rpc = JSON.parse(body);
@@ -1322,6 +1391,81 @@ async function main() {
         mcpAfter.ok &&
         mcpAfter.data?.length === 0,
       mcpRemoved.output
+    );
+
+    // MCP OAuth: discovery + dynamic client registration + PKCE login,
+    // redirect URL completion, bearer token use on a protected endpoint,
+    // account summary, and logout.
+    const oauthMcpUrl = `http://127.0.0.1:${providerPort}/mcp-oauth`;
+    const oauthAdded = await command(`mcp add verify-oauth ${oauthMcpUrl}`);
+    const oauthDenied = await command('mcp test verify-oauth');
+    check(
+      'protected MCP endpoint rejects calls before OAuth login',
+      oauthAdded.ok && !oauthDenied.ok && /HTTP 401/.test(oauthDenied.output),
+      oauthDenied.output.slice(0, 120)
+    );
+    const oauthLogin = await command('mcp login verify-oauth');
+    const oauthAuthUrl = oauthLogin.data?.authorization_url ?? '';
+    check(
+      'mcp login discovers endpoints, registers a client and returns a PKCE authorization URL',
+      oauthLogin.ok &&
+        oauthAuthUrl.startsWith(`http://127.0.0.1:${providerPort}/authorize?`) &&
+        oauthAuthUrl.includes('client_id=verify-oauth-client') &&
+        oauthAuthUrl.includes('code_challenge_method=S256') &&
+        oauthAuthUrl.includes('scope=mcp%3Aecho') &&
+        !oauthAuthUrl.includes('verify-oauth-secret') &&
+        Boolean(oauthLogin.data?.state) &&
+        !oauthLogin.output.includes('verify-oauth-token'),
+      oauthAuthUrl.slice(0, 140)
+    );
+    const oauthWrongState = await command(
+      'mcp complete verify-oauth verify-code-123 --state=wrong-state'
+    );
+    check(
+      'mcp complete rejects a mismatched OAuth state',
+      !oauthWrongState.ok && /state mismatch/.test(oauthWrongState.output),
+      oauthWrongState.output
+    );
+    const oauthLogin2 = await command('mcp login verify-oauth');
+    const oauthRedirect = `http://127.0.0.1:8787/oauth/callback?code=verify-code-123&state=${oauthLogin2.data?.state ?? ''}`;
+    const oauthComplete = await command(`mcp complete verify-oauth ${oauthRedirect}`);
+    check(
+      'mcp complete exchanges the code from a redirect URL and stores the OAuth account',
+      oauthLogin2.ok &&
+        oauthComplete.ok &&
+        oauthComplete.data?.account?.type === 'oauth' &&
+        oauthComplete.data?.account?.scope === 'mcp:echo' &&
+        oauthComplete.data?.account?.has_refresh_token === true &&
+        oauthComplete.data?.account?.expired === false &&
+        !JSON.stringify(oauthComplete.data).includes('verify-oauth-token'),
+      oauthComplete.output
+    );
+    const oauthList = await command('mcp list');
+    const oauthServer = oauthList.data?.find?.((item) => item.name === 'verify-oauth');
+    const oauthTest = await command('mcp test verify-oauth');
+    const oauthCall = await command('mcp call verify-oauth echo {"text":"authed"}');
+    check(
+      'OAuth bearer token authorizes mcp test and mcp call; list exposes the account summary',
+      oauthList.ok &&
+        oauthServer?.oauth?.type === 'oauth' &&
+        oauthServer?.oauth?.scope === 'mcp:echo' &&
+        oauthTest.ok &&
+        oauthTest.data?.oauth?.expired === false &&
+        oauthTest.data?.count === 1 &&
+        oauthCall.ok &&
+        oauthCall.output === 'mcp echo: authed',
+      oauthCall.output
+    );
+    const oauthLogout = await command('mcp logout verify-oauth');
+    const oauthAfterLogout = await command('mcp test verify-oauth');
+    const oauthRemoved = await command('mcp remove verify-oauth');
+    check(
+      'mcp logout removes the OAuth account so the protected endpoint rejects again',
+      oauthLogout.ok &&
+        !oauthAfterLogout.ok &&
+        /HTTP 401/.test(oauthAfterLogout.output) &&
+        oauthRemoved.ok,
+      oauthAfterLogout.output.slice(0, 100)
     );
 
     const totalMs = timings.reduce((sum, item) => sum + item.ms, 0);

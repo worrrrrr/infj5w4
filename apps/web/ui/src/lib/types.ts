@@ -224,6 +224,14 @@ export type McpServerInfo = {
 	api_key_env?: string | null;
 	enabled: boolean;
 	added_at_ms: number;
+	oauth?: {
+		type: string;
+		scope?: string | null;
+		expires_at_ms?: number | null;
+		expired: boolean;
+		has_refresh_token: boolean;
+		created_at_ms: number;
+	};
 };
 
 export type ScheduleItem = {

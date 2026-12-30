@@ -10,7 +10,7 @@ Source: `docs/FEATURES.md`, which lists features observed in the reference apps 
 
 - Score = `(Done + 0.5 × Partial) / Total tracked rows × 100`
 - A row is only `Done` when it has an implementation pointer **and** a verification entry (Rust test, checker step, or headless UI check).
-- Baseline (2026-12-30): **93.1%** = 27 Done / 0 Partial / 2 Not yet of the expanded 29-row inventory. Row #27 PDF/Office document preview is now Done; remaining gaps are #28 MCP OAuth/account login and #29 interactive browser automation/JS.
+- Baseline (2026-12-30): **96.6%** = 28 Done / 0 Partial / 1 Not yet of the expanded 29-row inventory. Row #28 MCP OAuth/connector account login is now Done; remaining gap is #29 interactive browser automation/JS.
 - Limitation: the denominator is our *tracked* inventory, not every one of DeepSeek's ~75 UI packages or OpenCode's full surface. New reference features must be added to the table before claiming coverage. This metric says "closes the tracked gap", not "identical to the reference app".
 
 ## 2. Verification depth (does it actually work)
@@ -19,7 +19,7 @@ Source: headless checkers that start real processes and drive real UI, no manual
 
 | Check | What it proves | Baseline |
 |---|---|---|
-| `cargo test --workspace` | Rust unit/integration tests against the real core/backends | 177 passed / 0 failed |
+| `cargo test --workspace` | Rust unit/integration tests against the real core/backends | 178 passed / 0 failed |
 | `node scripts/verify-workspace.mjs` | real `wor-server` + mock OpenAI/MCP providers: HTTP/API, commands, backends, persistence, subagents/teams/worktrees/skills/plugins, MCP connectors, session import/export, settings, vision images, PDF/DOCX preview, permissions, approvals, schedules, browser/files, feedback, usage; prints timing summary | 136 checks; timing summary printed per run |
 | `node scripts/verify-desktop.mjs` | `wor-desktop --check*` + windowless `--serve-workspace` driven by headless Edge/Chrome CDP (chat, plan review, usage/feedback/read-aloud, vision image, Docs PDF/DOCX preview, permissions, approvals, subagents/teams, worktrees, plugins/skills, MCP, session import, settings, automations, files, docs, browser, reading) | 39 checks |
 | `node scripts/verify-uat.mjs` | headless desktop user journey: save custom instructions → Chat reply reflects them + usage footer → like → attach file → read-aloud → Reading | 8 steps (writes `docs/UAT.md`) |

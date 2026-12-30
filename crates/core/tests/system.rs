@@ -2300,3 +2300,335 @@ fn mcp_servers_add_test_tools_call_and_persist() {
     assert_eq!(persisted.data[0]["name"], "persist-mcp");
     reopened.shutdown().unwrap();
 }
+
+#[test]
+fn mcp_oauth_login_refresh_call_persist_and_logout() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let mut handled = 0usize;
+        while handled < 23 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            let mut parts = request_line.split_whitespace();
+            let method = parts.next().unwrap_or("").to_string();
+            let path = parts.next().unwrap_or("").to_string();
+            let mut content_length = 0usize;
+            let mut authorization = String::new();
+            loop {
+                let mut header = String::new();
+                if reader.read_line(&mut header).unwrap() == 0 {
+                    break;
+                }
+                let trimmed = header.trim_end();
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = trimmed.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse().unwrap();
+                    } else if name.eq_ignore_ascii_case("authorization") {
+                        authorization = value.trim().to_string();
+                    }
+                }
+            }
+            let mut body = vec![0u8; content_length];
+            reader.read_exact(&mut body).unwrap();
+            let body_text = String::from_utf8_lossy(&body).to_string();
+            handled += 1;
+
+            let (status, response_body) = match (method.as_str(), path.as_str()) {
+                ("GET", "/.well-known/oauth-authorization-server") => (
+                    "200 OK",
+                    serde_json::json!({
+                        "issuer": format!("http://{addr}"),
+                        "authorization_endpoint": format!("http://{addr}/authorize"),
+                        "token_endpoint": format!("http://{addr}/token"),
+                        "registration_endpoint": format!("http://{addr}/register"),
+                        "scopes_supported": ["mcp:tools"]
+                    })
+                    .to_string(),
+                ),
+                ("GET", "/.well-known/oauth-protected-resource") => {
+                    ("404 Not Found", "{}".to_string())
+                }
+                ("POST", "/register") => {
+                    let request: serde_json::Value = serde_json::from_str(&body_text).unwrap();
+                    assert_eq!(request["client_name"], "WOR");
+                    assert_eq!(
+                        request["redirect_uris"][0],
+                        "http://127.0.0.1:8787/oauth/callback"
+                    );
+                    (
+                        "200 OK",
+                        serde_json::json!({
+                            "client_id": "dyn-client",
+                            "client_secret": "dyn-secret"
+                        })
+                        .to_string(),
+                    )
+                }
+                ("POST", "/token") => {
+                    let form: std::collections::HashMap<String, String> = body_text
+                        .split('&')
+                        .filter_map(|pair| pair.split_once('='))
+                        .map(|(key, value)| {
+                            let decode = |raw: &str| {
+                                let bytes = raw.as_bytes();
+                                let mut out = Vec::new();
+                                let mut i = 0;
+                                while i < bytes.len() {
+                                    if bytes[i] == b'%' && i + 2 < bytes.len() {
+                                        let hex = &raw[i + 1..i + 3];
+                                        if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                                            out.push(byte);
+                                            i += 3;
+                                            continue;
+                                        }
+                                    }
+                                    out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+                                    i += 1;
+                                }
+                                String::from_utf8_lossy(&out).into_owned()
+                            };
+                            (decode(key), decode(value))
+                        })
+                        .collect();
+                    match form.get("grant_type").map(String::as_str) {
+                        Some("authorization_code") => {
+                            assert_eq!(form.get("code").map(String::as_str), Some("code-123"));
+                            assert_eq!(
+                                form.get("client_id").map(String::as_str),
+                                Some("dyn-client")
+                            );
+                            assert_eq!(
+                                form.get("client_secret").map(String::as_str),
+                                Some("dyn-secret")
+                            );
+                            assert_eq!(
+                                form.get("redirect_uri").map(String::as_str),
+                                Some("http://127.0.0.1:8787/oauth/callback")
+                            );
+                            let verifier = form.get("code_verifier").cloned().unwrap_or_default();
+                            assert!(verifier.len() >= 43, "pkce verifier too short: {verifier}");
+                            (
+                                "200 OK",
+                                serde_json::json!({
+                                    "access_token": "oauth-access-1",
+                                    "refresh_token": "oauth-refresh-1",
+                                    "token_type": "Bearer",
+                                    "expires_in": 0,
+                                    "scope": "mcp:tools"
+                                })
+                                .to_string(),
+                            )
+                        }
+                        Some("refresh_token") => {
+                            assert_eq!(
+                                form.get("refresh_token").map(String::as_str),
+                                Some("oauth-refresh-1")
+                            );
+                            assert_eq!(
+                                form.get("client_id").map(String::as_str),
+                                Some("dyn-client")
+                            );
+                            (
+                                "200 OK",
+                                serde_json::json!({
+                                    "access_token": "oauth-access-2",
+                                    "refresh_token": "oauth-refresh-2",
+                                    "token_type": "Bearer",
+                                    "expires_in": 3600,
+                                    "scope": "mcp:tools"
+                                })
+                                .to_string(),
+                            )
+                        }
+                        other => panic!("unexpected token grant_type: {other:?}"),
+                    }
+                }
+                ("POST", "/mcp") => {
+                    if authorization != "Bearer oauth-access-1"
+                        && authorization != "Bearer oauth-access-2"
+                    {
+                        (
+                            "401 Unauthorized",
+                            r#"{"error":"missing bearer"}"#.to_string(),
+                        )
+                    } else {
+                        let request: serde_json::Value = serde_json::from_str(&body_text).unwrap();
+                        match request["method"].as_str().unwrap_or("") {
+                            "initialize" => (
+                                "200 OK",
+                                serde_json::json!({
+                                    "jsonrpc": "2.0",
+                                    "id": 1,
+                                    "result": {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}}
+                                })
+                                .to_string(),
+                            ),
+                            "notifications/initialized" => ("202 Accepted", String::new()),
+                            "tools/list" => (
+                                "200 OK",
+                                serde_json::json!({
+                                    "jsonrpc": "2.0",
+                                    "id": 2,
+                                    "result": {"tools": [{
+                                        "name": "echo",
+                                        "description": "Echo text",
+                                        "inputSchema": {"type": "object"}
+                                    }]}
+                                })
+                                .to_string(),
+                            ),
+                            "tools/call" => {
+                                let text = request["params"]["arguments"]["text"]
+                                    .as_str()
+                                    .unwrap_or("")
+                                    .to_string();
+                                (
+                                    "200 OK",
+                                    serde_json::json!({
+                                        "jsonrpc": "2.0",
+                                        "id": 3,
+                                        "result": {"content": [{"type": "text", "text": format!("oauth echo: {text}")}]}
+                                    })
+                                    .to_string(),
+                                )
+                            }
+                            other => panic!("unexpected MCP method: {other}"),
+                        }
+                    }
+                }
+                other => panic!("unexpected request: {other:?}"),
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                response_body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.flush().unwrap();
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+    let url = format!("http://{addr}/mcp");
+    let added = core.execute_line(&ctx, &format!("mcp add oauthmock {url}"));
+    assert!(added.ok, "{}", added.output);
+
+    // Without an account the protected endpoint rejects calls.
+    let unauthorized = core.execute_line(&ctx, "mcp test oauthmock");
+    assert!(!unauthorized.ok);
+    assert!(
+        unauthorized.output.contains("401"),
+        "{}",
+        unauthorized.output
+    );
+
+    // Start login: discovery + dynamic client registration + PKCE/state.
+    let started = core.execute_line(&ctx, "mcp login oauthmock");
+    assert!(started.ok, "{}", started.output);
+    let auth_url = started.data["authorization_url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        auth_url.starts_with(&format!("http://{addr}/authorize?")),
+        "{auth_url}"
+    );
+    assert!(auth_url.contains("client_id=dyn-client"), "{auth_url}");
+    assert!(
+        auth_url.contains("code_challenge_method=S256"),
+        "{auth_url}"
+    );
+    assert!(auth_url.contains("state="), "{auth_url}");
+    assert!(auth_url.contains("scope=mcp%3Atools"), "{auth_url}");
+    assert_eq!(
+        started.data["redirect_uri"],
+        "http://127.0.0.1:8787/oauth/callback"
+    );
+    assert!(started.data.get("code_verifier").is_none());
+
+    // Complete with a bare code; token response has expires_in=0 so the
+    // account starts expired and triggers a refresh on first use.
+    let completed = core.execute_line(&ctx, "mcp complete oauthmock code-123");
+    assert!(completed.ok, "{}", completed.output);
+    assert_eq!(completed.data["account"]["type"], "oauth");
+    assert_eq!(completed.data["account"]["scope"], "mcp:tools");
+    assert_eq!(completed.data["account"]["expired"], true);
+    assert_eq!(completed.data["account"]["has_refresh_token"], true);
+    assert!(
+        !completed.output.contains("oauth-access"),
+        "token leaked: {}",
+        completed.output
+    );
+    assert!(
+        !completed.data.to_string().contains("oauth-access"),
+        "token leaked in data"
+    );
+
+    // A second flow rejects a mismatched state before calling the token endpoint.
+    let started_again = core.execute_line(&ctx, "mcp login oauthmock");
+    assert!(started_again.ok, "{}", started_again.output);
+    let mismatch = core.execute_line(&ctx, "mcp complete oauthmock code-123 --state=wrong");
+    assert!(!mismatch.ok);
+    assert!(
+        mismatch.output.contains("state mismatch"),
+        "{}",
+        mismatch.output
+    );
+
+    // Full redirect URL flow: completes via ?code=...&state=...
+    let started_url = core.execute_line(&ctx, "mcp login oauthmock");
+    assert!(started_url.ok, "{}", started_url.output);
+    let state = started_url.data["state"].as_str().unwrap().to_string();
+    let redirect = format!("http://127.0.0.1:8787/oauth/callback?code=code-123&state={state}");
+    let completed_url = core.execute_line(&ctx, &format!("mcp complete oauthmock {redirect}"));
+    assert!(completed_url.ok, "{}", completed_url.output);
+    assert_eq!(completed_url.data["account"]["expired"], true);
+
+    // First use refreshes the expired token (refresh_token grant) and succeeds.
+    let tested = core.execute_line(&ctx, "mcp test oauthmock");
+    assert!(tested.ok, "{}", tested.output);
+    assert_eq!(tested.data["oauth"]["expired"], false);
+    assert_eq!(tested.data["oauth"]["has_refresh_token"], true);
+    let called = core.execute_line(&ctx, "mcp call oauthmock echo {\"text\":\"hello oauth\"}");
+    assert!(called.ok, "{}", called.output);
+    assert_eq!(called.output, "oauth echo: hello oauth");
+    let account = core.execute_line(&ctx, "mcp account oauthmock");
+    assert!(account.ok, "{}", account.output);
+    assert_eq!(account.data["type"], "oauth");
+    assert_eq!(account.data["expired"], false);
+    assert!(account.output.contains("oauth"), "{}", account.output);
+
+    // Account persists across restart (kv-stored tokens are reused).
+    core.shutdown().unwrap();
+    drop(core);
+    let reopened = Core::bootstrap(test_config(dir.path())).unwrap();
+    reopened.initialize().unwrap();
+    let persisted = reopened.execute_line(&ctx, "mcp test oauthmock");
+    assert!(persisted.ok, "{}", persisted.output);
+    assert_eq!(persisted.data["count"], 1);
+    let logged_out = reopened.execute_line(&ctx, "mcp logout oauthmock");
+    assert!(logged_out.ok, "{}", logged_out.output);
+    let none = reopened.execute_line(&ctx, "mcp account oauthmock");
+    assert!(none.ok, "{}", none.output);
+    assert!(none.output.contains("no OAuth account"), "{}", none.output);
+    let denied_after = reopened.execute_line(&ctx, "mcp test oauthmock");
+    assert!(!denied_after.ok);
+    assert!(
+        denied_after.output.contains("401"),
+        "{}",
+        denied_after.output
+    );
+    reopened.shutdown().unwrap();
+    server.join().unwrap();
+}

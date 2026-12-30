@@ -126,7 +126,7 @@ fn builtin_specs() -> Vec<CommandSpec> {
         ),
         CommandSpec::new(
             "mcp",
-            "mcp <list|add|test|tools|call|remove|enable|disable> ...",
+            "mcp <list|add|test|tools|call|login|complete|account|logout|remove|enable|disable> ...",
             "Manage MCP HTTP servers/connectors and call their tools",
         ),
         CommandSpec::new("whoami", "whoami", "Show the current principal"),
@@ -2260,7 +2260,16 @@ impl Core {
                     }
                     text
                 };
-                CommandResponse::ok_data(text, to_value(&servers))
+                let mut items = to_value(&servers);
+                if let Some(list) = items.as_array_mut() {
+                    for item in list {
+                        let name = item["name"].as_str().unwrap_or("").to_string();
+                        if let Some(account) = self.mcp_oauth_account(&name) {
+                            item["oauth"] = crate::mcp::oauth_summary(&account);
+                        }
+                    }
+                }
+                CommandResponse::ok_data(text, items)
             }
             "add" => {
                 if let Err(resp) = require(&ctx.principal, Permission::Execute) {
@@ -2413,8 +2422,94 @@ impl Core {
                     Err(err) => CommandResponse::err(format!("error: {err}")),
                 }
             }
+            "login" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg(
+                        "mcp login <name> [--client-id=] [--client-secret=] [--scope=] [--redirect-uri=]",
+                    );
+                };
+                match self.mcp_login_start(
+                    name,
+                    command.flag("client-id"),
+                    command.flag("client-secret"),
+                    command.flag("scope"),
+                    command.flag("redirect-uri"),
+                ) {
+                    Ok(public) => {
+                        let url = public["authorization_url"].as_str().unwrap_or("");
+                        CommandResponse::ok_data(
+                            format!(
+                                "MCP OAuth login for '{name}' started — open this URL in a browser, then run 'mcp complete {name} <code-or-redirect-url>':\n{url}"
+                            ),
+                            public,
+                        )
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "complete" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let (Some(name), Some(input)) = (command.arg(1), command.arg(2)) else {
+                    return missing_arg("mcp complete <name> <code-or-redirect-url> [--state=]");
+                };
+                match self.mcp_login_complete(name, input, command.flag("state")) {
+                    Ok(result) => CommandResponse::ok_data(
+                        format!("MCP server '{name}' OAuth login complete"),
+                        result,
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "account" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg("mcp account <name>");
+                };
+                if self.mcp_server(name).is_none() {
+                    return CommandResponse::err(format!("error: MCP server '{name}' not found"));
+                }
+                match self.mcp_oauth_account(name) {
+                    Some(account) => {
+                        let summary = crate::mcp::oauth_summary(&account);
+                        CommandResponse::ok_data(
+                            format!(
+                                "MCP server '{name}' account: oauth (scope: {}, expired: {})",
+                                summary["scope"].as_str().unwrap_or("-"),
+                                summary["expired"].as_bool().unwrap_or(false)
+                            ),
+                            summary,
+                        )
+                    }
+                    None => CommandResponse::ok_data(
+                        format!("MCP server '{name}' has no OAuth account"),
+                        json!({"type": "none"}),
+                    ),
+                }
+            }
+            "logout" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg("mcp logout <name>");
+                };
+                match self.mcp_logout(name) {
+                    Ok(()) => CommandResponse::ok_data(
+                        format!("MCP server '{name}' OAuth account removed"),
+                        json!({"server": name, "logged_out": true}),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
             other => CommandResponse::err(format!(
-                "unknown mcp action '{other}'. usage: mcp <list|add|test|tools|call|remove|enable|disable> ..."
+                "unknown mcp action '{other}'. usage: mcp <list|add|test|tools|call|login|complete|account|logout|remove|enable|disable> ..."
             )),
         }
     }

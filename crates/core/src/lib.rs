@@ -165,6 +165,8 @@ pub(crate) struct CoreInner {
     pub(crate) skills_state: Mutex<HashMap<String, bool>>,
     pub(crate) plugins_state: Mutex<HashMap<String, bool>>,
     pub(crate) mcp_servers: Mutex<Vec<mcp::McpServerConfig>>,
+    pub(crate) mcp_oauth_accounts: Mutex<Vec<mcp::McpOAuthAccount>>,
+    pub(crate) mcp_oauth_pending: Mutex<HashMap<String, mcp::McpOAuthPending>>,
 }
 
 impl CoreInner {
@@ -520,6 +522,12 @@ impl Core {
             .flatten()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
+        let mcp_oauth_accounts: Vec<mcp::McpOAuthAccount> = storage
+            .get_kv("mcp_oauth_accounts")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
 
         let inner = Arc::new(CoreInner {
             config: RwLock::new(config.clone()),
@@ -547,6 +555,8 @@ impl Core {
             skills_state: Mutex::new(skills_state),
             plugins_state: Mutex::new(plugins_state),
             mcp_servers: Mutex::new(mcp_servers),
+            mcp_oauth_accounts: Mutex::new(mcp_oauth_accounts),
+            mcp_oauth_pending: Mutex::new(HashMap::new()),
         });
         let core = Self { inner };
 
@@ -1434,6 +1444,8 @@ impl Core {
             true
         };
         if removed {
+            lock_mutex(&self.inner.mcp_oauth_pending).remove(name);
+            self.remove_mcp_oauth_account(name);
             self.publish_event(
                 EventKind::McpUpdated,
                 json!({"name": name, "action": "removed"}),
@@ -1464,24 +1476,172 @@ impl Core {
         Ok(updated)
     }
 
+    fn persist_mcp_oauth(&self, list: &[mcp::McpOAuthAccount]) {
+        if let Ok(raw) = serde_json::to_string(list) {
+            let _ = self.inner.storage.put_kv("mcp_oauth_accounts", &raw);
+        }
+    }
+
+    fn store_mcp_oauth_account(&self, account: mcp::McpOAuthAccount) {
+        let mut guard = lock_mutex(&self.inner.mcp_oauth_accounts);
+        guard.retain(|item| item.server != account.server);
+        guard.push(account);
+        self.persist_mcp_oauth(&guard);
+    }
+
+    fn remove_mcp_oauth_account(&self, name: &str) -> bool {
+        let mut guard = lock_mutex(&self.inner.mcp_oauth_accounts);
+        let before = guard.len();
+        guard.retain(|item| item.server != name);
+        let removed = guard.len() != before;
+        if removed {
+            self.persist_mcp_oauth(&guard);
+        }
+        removed
+    }
+
+    /// Persisted OAuth accounts for MCP servers (tokens stay server-side;
+    /// use `mcp_oauth_summary` for UI/CLI output).
+    pub fn mcp_oauth_accounts(&self) -> Vec<mcp::McpOAuthAccount> {
+        lock_mutex(&self.inner.mcp_oauth_accounts).clone()
+    }
+
+    pub fn mcp_oauth_account(&self, name: &str) -> Option<mcp::McpOAuthAccount> {
+        lock_mutex(&self.inner.mcp_oauth_accounts)
+            .iter()
+            .find(|item| item.server == name)
+            .cloned()
+    }
+
+    /// Resolve the effective OAuth bearer token, refreshing it when it is
+    /// about to expire.
+    fn mcp_bearer(&self, name: &str) -> Result<Option<String>, String> {
+        let Some(account) = self.mcp_oauth_account(name) else {
+            return Ok(None);
+        };
+        let now = wor_model::now_ms();
+        if account
+            .expires_at_ms
+            .is_some_and(|expires| expires <= now + 30_000)
+        {
+            let refreshed = mcp::oauth_refresh(&account)?;
+            let token = refreshed.access_token.clone();
+            self.store_mcp_oauth_account(refreshed);
+            return Ok(Some(token));
+        }
+        Ok(Some(account.access_token))
+    }
+
+    /// Start an MCP OAuth (PKCE + dynamic client registration) flow and store
+    /// the pending verifier server-side; returns only the public flow fields.
+    pub fn mcp_login_start(
+        &self,
+        name: &str,
+        client_id: Option<&str>,
+        client_secret: Option<&str>,
+        scope: Option<&str>,
+        redirect_uri: Option<&str>,
+    ) -> Result<Value, String> {
+        let config = self
+            .mcp_server(name)
+            .ok_or_else(|| format!("MCP server '{name}' not found"))?;
+        let pending = mcp::oauth_start(&config, client_id, client_secret, scope, redirect_uri)?;
+        let public = json!({
+            "server": pending.server,
+            "state": pending.state,
+            "authorization_url": pending.authorization_url,
+            "redirect_uri": pending.redirect_uri,
+            "token_url": pending.token_url,
+            "client_id": pending.client_id,
+            "scope": pending.scope,
+            "created_at_ms": pending.created_at_ms,
+        });
+        lock_mutex(&self.inner.mcp_oauth_pending).insert(config.name.clone(), pending);
+        self.publish_event(
+            EventKind::McpUpdated,
+            json!({"name": config.name, "action": "oauth_started"}),
+        );
+        Ok(public)
+    }
+
+    /// Complete a pending OAuth flow: accepts a bare authorization code or the
+    /// full redirect URL (`?code=...&state=...`), validates state, exchanges
+    /// the code (PKCE) and persists the resulting account.
+    pub fn mcp_login_complete(
+        &self,
+        name: &str,
+        code_or_redirect: &str,
+        state_override: Option<&str>,
+    ) -> Result<Value, String> {
+        let pending = lock_mutex(&self.inner.mcp_oauth_pending)
+            .remove(name)
+            .ok_or_else(|| {
+                format!(
+                    "no pending OAuth login for MCP server '{name}'; run 'mcp login {name}' first"
+                )
+            })?;
+        let (code, redirect_state) = mcp::parse_redirect(code_or_redirect);
+        let code = code.ok_or_else(|| {
+            "missing authorization code (pass the code or the full redirect URL)".to_string()
+        })?;
+        let provided_state = state_override
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .or(redirect_state);
+        if let Some(state) = provided_state
+            && state != pending.state
+        {
+            return Err(
+                "OAuth state mismatch: redirect state does not match this login".to_string(),
+            );
+        }
+        let mut account = mcp::oauth_complete(&pending, &code)?;
+        account.server = name.to_string();
+        let summary = mcp::oauth_summary(&account);
+        self.store_mcp_oauth_account(account);
+        self.publish_event(
+            EventKind::McpUpdated,
+            json!({"name": name, "action": "oauth_login"}),
+        );
+        Ok(json!({"server": name, "account": summary}))
+    }
+
+    /// Remove a stored MCP OAuth account (and any pending login).
+    pub fn mcp_logout(&self, name: &str) -> Result<(), String> {
+        lock_mutex(&self.inner.mcp_oauth_pending).remove(name);
+        if !self.remove_mcp_oauth_account(name) {
+            return Err(format!("MCP server '{name}' has no OAuth account"));
+        }
+        self.publish_event(
+            EventKind::McpUpdated,
+            json!({"name": name, "action": "oauth_logout"}),
+        );
+        Ok(())
+    }
+
     pub fn mcp_tools(&self, name: &str) -> Result<Vec<mcp::McpTool>, String> {
         let config = self
             .mcp_server(name)
             .ok_or_else(|| format!("MCP server '{name}' not found"))?;
-        mcp::list_tools(&config)
+        let bearer = self.mcp_bearer(name)?;
+        mcp::list_tools_with_token(&config, bearer.as_deref())
     }
 
     pub fn test_mcp_server(&self, name: &str) -> Result<Value, String> {
         let config = self
             .mcp_server(name)
             .ok_or_else(|| format!("MCP server '{name}' not found"))?;
-        let tools = mcp::list_tools(&config)?;
+        let bearer = self.mcp_bearer(name)?;
+        let tools = mcp::list_tools_with_token(&config, bearer.as_deref())?;
+        let account = self.mcp_oauth_account(name);
         Ok(json!({
             "server": config.name,
             "url": config.url,
             "ok": true,
             "count": tools.len(),
             "tools": tools,
+            "oauth": account.as_ref().map(mcp::oauth_summary),
         }))
     }
 
@@ -1489,7 +1649,8 @@ impl Core {
         let config = self
             .mcp_server(name)
             .ok_or_else(|| format!("MCP server '{name}' not found"))?;
-        mcp::call_tool(&config, tool, arguments)
+        let bearer = self.mcp_bearer(name)?;
+        mcp::call_tool_with_token(&config, tool, arguments, bearer.as_deref())
     }
 
     /// All message feedback records sorted by session and message index.

@@ -84,6 +84,53 @@ const run = (args) => {
 function startMockProvider(port) {
   return new Promise((resolveStart, rejectStart) => {
     const server = createServer((req, res) => {
+      if (req.method === 'GET' && req.url === '/.well-known/oauth-authorization-server') {
+        const origin = `http://${req.headers.host}`;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            issuer: origin,
+            authorization_endpoint: `${origin}/authorize`,
+            token_endpoint: `${origin}/token`,
+            registration_endpoint: `${origin}/register`,
+            scopes_supported: ['mcp:tools']
+          })
+        );
+        return;
+      }
+      if (req.method === 'POST' && req.url === '/register') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ client_id: 'ui-oauth-client' }));
+        return;
+      }
+      if (req.method === 'POST' && req.url === '/token') {
+        let body = '';
+        req.on('data', (chunk) => (body += chunk));
+        req.on('end', () => {
+          const form = new URLSearchParams(body);
+          if (
+            form.get('grant_type') === 'authorization_code' &&
+            form.get('code') === 'ui-code-456' &&
+            form.get('client_id') === 'ui-oauth-client' &&
+            String(form.get('code_verifier') ?? '').length >= 43
+          ) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                access_token: 'ui-oauth-access',
+                refresh_token: 'ui-oauth-refresh',
+                token_type: 'Bearer',
+                expires_in: 3600,
+                scope: 'mcp:tools'
+              })
+            );
+            return;
+          }
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'invalid_grant' }));
+        });
+        return;
+      }
       if (req.method === 'POST' && req.url === '/mcp') {
         let body = '';
         req.on('data', (chunk) => (body += chunk));
@@ -902,6 +949,79 @@ async function runUiTests(desktopUrl, mcpUrl) {
       typeof mcpListed === 'string' && String(mcpTested).includes('echo'),
       String(mcpTested || '').slice(0, 110)
     );
+    // 2h2. MCP OAuth login flow: start login, paste redirect URL, complete, logout.
+    await evaluate(`(() => {
+      const item = Array.from(document.querySelectorAll('.mcp-item')).find((node) =>
+        node.innerText.includes('uimcp')
+      );
+      const button = item?.querySelector('button.mcp-login');
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`);
+    const mcpAuthUrl = await waitFor(
+      `(() => {
+        const item = Array.from(document.querySelectorAll('.mcp-item')).find((node) =>
+          node.innerText.includes('uimcp')
+        );
+        const flow = item?.querySelector('.mcp-oauth-flow')?.innerText || '';
+        const match = flow.match(/https?:\\/\\/\\S+/);
+        return match && match[0].includes('code_challenge_method=S256') ? match[0] : false;
+      })()`,
+      'MCP OAuth authorization URL in UI',
+      15000
+    );
+    check(
+      'headless UI: MCP tab starts OAuth login and shows the PKCE authorization URL',
+      String(mcpAuthUrl).includes('client_id=ui-oauth-client') &&
+        String(mcpAuthUrl).includes('code_challenge_method=S256') &&
+        String(mcpAuthUrl).includes('scope=mcp%3Atools'),
+      String(mcpAuthUrl).slice(0, 120)
+    );
+    const mcpState = new URL(String(mcpAuthUrl)).searchParams.get('state') || '';
+    await fill(
+      '[aria-label="OAuth code uimcp"]',
+      `http://127.0.0.1:8787/oauth/callback?code=ui-code-456&state=${mcpState}`
+    );
+    await sleep(100);
+    await click('[aria-label="Complete OAuth uimcp"]');
+    const mcpOAuthAccount = await waitFor(
+      `(() => {
+        const item = Array.from(document.querySelectorAll('.mcp-item')).find((node) =>
+          node.innerText.includes('uimcp')
+        );
+        const badge = item?.querySelector('.mcp-oauth-account')?.innerText || '';
+        return badge.includes('OAuth account') && badge.includes('mcp:tools') ? badge : false;
+      })()`,
+      'MCP OAuth account badge in UI',
+      15000
+    );
+    check(
+      'headless UI: MCP tab completes OAuth login and shows the account scope',
+      String(mcpOAuthAccount).includes('OAuth account') &&
+        String(mcpOAuthAccount).includes('mcp:tools'),
+      String(mcpOAuthAccount).trim()
+    );
+    await evaluate(`(() => {
+      const item = Array.from(document.querySelectorAll('.mcp-item')).find((node) =>
+        node.innerText.includes('uimcp')
+      );
+      const button = item?.querySelector('button.mcp-logout');
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`);
+    const mcpLoggedOut = await waitFor(
+      `(() => {
+        const item = Array.from(document.querySelectorAll('.mcp-item')).find((node) =>
+          node.innerText.includes('uimcp')
+        );
+        return item && !item.querySelector('.mcp-oauth-account');
+      })()`,
+      'MCP OAuth logout in UI',
+      15000
+    );
+    check('headless UI: MCP tab logs out of the OAuth account', mcpLoggedOut === true);
     await evaluate(`(() => {
       const item = Array.from(document.querySelectorAll('.mcp-item')).find((node) =>
         node.innerText.includes('uimcp')
