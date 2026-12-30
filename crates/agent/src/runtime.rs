@@ -60,6 +60,9 @@ pub struct ChatReport {
     pub session: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<crate::llm::TokenUsage>,
+    /// Number of image content parts sent with this request.
+    #[serde(default)]
+    pub images: usize,
 }
 
 /// Model catalog reported by the configured AI provider.
@@ -477,9 +480,16 @@ impl AgentRuntime {
             .map(str::trim)
             .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("auto"))
             .map(str::to_string);
+        let images: Vec<String> = options
+            .images
+            .iter()
+            .map(|image| image.trim().to_string())
+            .filter(|image| !image.is_empty())
+            .collect();
         let effective = crate::llm::ChatOptions {
             model: Some(model.clone()),
             reasoning_effort: reasoning_effort.clone(),
+            images: images.clone(),
         };
         let (reply, usage) = crate::llm::complete_with_usage(&config.ai, &messages, &effective)
             .map_err(AgentError::Planning)?;
@@ -493,6 +503,7 @@ impl AgentRuntime {
                 "model": model,
                 "reasoning_effort": reasoning_effort,
                 "usage": usage,
+                "images": images.len(),
                 "ok": true,
             })),
         )?;
@@ -505,6 +516,7 @@ impl AgentRuntime {
                 "model": model,
                 "reasoning_effort": reasoning_effort,
                 "usage": usage,
+                "images": images.len(),
                 "steps": 0,
             }),
         );
@@ -515,6 +527,7 @@ impl AgentRuntime {
             reasoning_effort,
             session: session.to_string(),
             usage,
+            images: images.len(),
         })
     }
 

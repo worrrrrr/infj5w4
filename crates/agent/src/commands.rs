@@ -63,7 +63,7 @@ impl AgentCommands {
         let message = command.args.join(" ");
         if message.trim().is_empty() {
             return CommandResponse::err(
-                "missing message. usage: chat <message> [--session=name] [--model=id] [--effort=low|medium|high]",
+                "missing message. usage: chat <message> [--session=name] [--model=id] [--effort=low|medium|high] [--image=path|data-url] [--images=url1|url2]",
             );
         }
         let session = command
@@ -71,9 +71,29 @@ impl AgentCommands {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(DEFAULT_SESSION);
+        let mut images: Vec<String> = Vec::new();
+        if let Some(raw) = command.flag("images") {
+            for part in raw
+                .split('|')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+            {
+                match resolve_image_input(part) {
+                    Ok(url) => images.push(url),
+                    Err(err) => return CommandResponse::err(format!("error: {err}")),
+                }
+            }
+        }
+        if let Some(raw) = command.flag("image") {
+            match resolve_image_input(raw) {
+                Ok(url) => images.push(url),
+                Err(err) => return CommandResponse::err(format!("error: {err}")),
+            }
+        }
         let options = crate::ChatOptions {
             model: command.flag("model").map(str::to_string),
             reasoning_effort: command.flag("effort").map(str::to_string),
+            images,
         };
         match self.runtime.chat_with(&message, session, &options) {
             Ok(report) => CommandResponse::ok_data(report.reply.clone(), to_value(&report)),
@@ -397,6 +417,67 @@ fn to_value<T: Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
 }
 
+/// Resolve an image flag value into a data URL. Accepts an image file path
+/// (png/jpg/jpeg/webp/gif, max 5 MB) or an existing `data:image/...;base64,...`
+/// URL (e.g. from the web composer).
+fn resolve_image_input(raw: &str) -> Result<String, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err("image input must not be empty".to_string());
+    }
+    if raw.starts_with("data:image/") {
+        let Some((meta, payload)) = raw.split_once(',') else {
+            return Err(
+                "invalid image data URL: expected data:image/<type>;base64,<data>".to_string(),
+            );
+        };
+        if !meta.ends_with(";base64") || payload.trim().is_empty() {
+            return Err(
+                "invalid image data URL: expected data:image/<type>;base64,<data>".to_string(),
+            );
+        }
+        return Ok(raw.to_string());
+    }
+    let path = std::path::Path::new(raw);
+    let resolved = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|err| format!("cannot determine working directory: {err}"))?
+            .join(path)
+    };
+    let ext = resolved
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => {
+            return Err(format!(
+                "unsupported image type '.{ext}': supported png, jpg/jpeg, webp, gif"
+            ));
+        }
+    };
+    let bytes = std::fs::read(&resolved)
+        .map_err(|err| format!("cannot read image '{}': {err}", resolved.display()))?;
+    if bytes.is_empty() {
+        return Err(format!("image '{}' is empty", resolved.display()));
+    }
+    if bytes.len() > 5 * 1024 * 1024 {
+        return Err(format!(
+            "image is too large ({} bytes, maximum 5242880)",
+            bytes.len()
+        ));
+    }
+    use base64::Engine as _;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(format!("data:{mime};base64,{encoded}"))
+}
+
 fn render_plan(plan: &Plan) -> String {
     let mut lines = vec![format!(
         "Plan ({} planner, {} step{}):",
@@ -457,8 +538,8 @@ impl CommandExtension for AgentCommands {
             ),
             CommandSpec::new(
                 "chat",
-                "chat <message> [--session=name] [--model=id] [--effort=level]",
-                "Chat with the configured OpenAI-compatible AI model",
+                "chat <message> [--session=name] [--model=id] [--effort=level] [--image=path|data-url] [--images=url1|url2]",
+                "Chat with the configured OpenAI-compatible AI model (optional image attachments for vision models)",
             ),
             CommandSpec::new(
                 "models",

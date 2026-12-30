@@ -16,6 +16,10 @@ pub struct ChatOptions {
     pub model: Option<String>,
     /// Optional reasoning effort (e.g. `low`, `medium`, `high`).
     pub reasoning_effort: Option<String>,
+    /// Image data URLs (`data:image/png;base64,...`) sent as vision content
+    /// parts on the final user message.
+    #[serde(default)]
+    pub images: Vec<String>,
 }
 
 /// Token usage reported by an OpenAI-compatible provider response.
@@ -237,12 +241,33 @@ pub fn complete_with_usage(
         .filter(|value| !value.is_empty())
         .unwrap_or(configured_model);
     let api_key = resolve_api_key(config)?;
+    let images: Vec<&String> = options
+        .images
+        .iter()
+        .filter(|image| !image.trim().is_empty())
+        .collect();
+    let last_index = messages.len().saturating_sub(1);
+    let payload_messages: Vec<Value> = messages
+        .iter()
+        .enumerate()
+        .map(|(index, (role, content))| {
+            if index == last_index && role == "user" && !images.is_empty() {
+                let mut parts = vec![json!({"type": "text", "text": content})];
+                for image in &images {
+                    parts.push(json!({
+                        "type": "image_url",
+                        "image_url": {"url": image}
+                    }));
+                }
+                json!({"role": role, "content": parts})
+            } else {
+                json!({"role": role, "content": content})
+            }
+        })
+        .collect();
     let mut payload = json!({
         "model": model,
-        "messages": messages.iter().map(|(role, content)| json!({
-            "role": role,
-            "content": content,
-        })).collect::<Vec<_>>(),
+        "messages": payload_messages,
     });
     if let Some(effort) = options
         .reasoning_effort

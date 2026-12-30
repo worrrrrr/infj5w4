@@ -158,12 +158,23 @@ function startMockProvider(port) {
           } catch {
             // ignored
           }
-          const last = parsed.messages?.[parsed.messages.length - 1]?.content ?? '';
+          const lastMessage = parsed.messages?.[parsed.messages.length - 1];
+          let last = '';
+          let imageCount = 0;
+          if (Array.isArray(lastMessage?.content)) {
+            for (const part of lastMessage.content) {
+              if (part?.type === 'text') last += part.text ?? '';
+              if (part?.type === 'image_url') imageCount += 1;
+            }
+          } else {
+            last = lastMessage?.content ?? '';
+          }
+          const imageSuffix = imageCount > 0 ? ` [${imageCount} image]` : '';
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(
             JSON.stringify({
               choices: [
-                { message: { role: 'assistant', content: `mock-ui-reply: ${last}` } }
+                { message: { role: 'assistant', content: `mock-ui-reply: ${last}${imageSuffix}` } }
               ],
               usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 }
             })
@@ -511,6 +522,54 @@ async function runUiTests(desktopUrl, mcpUrl) {
       })()`
     );
     check('headless UI: read-aloud control is present and clickable', readAloud === true);
+
+    // 2a3. Image attachment / vision: attach a PNG, send it in Chat mode.
+    await evaluate(`(() => {
+      const input = document.querySelector('input[aria-label="Attach files"]');
+      const dt = new DataTransfer();
+      dt.items.add(
+        new File([new Uint8Array([137, 80, 78, 71, 1, 2, 3])], 'pixel.png', { type: 'image/png' })
+      );
+      input.files = dt.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`);
+    const imageChip = await waitFor(
+      `(() => {
+        const chip = document.querySelector('.attachment-chip');
+        if (!chip || !chip.innerText.includes('pixel.png')) return false;
+        const img = chip.querySelector('img.attachment-thumb');
+        return img && String(img.getAttribute('src')).startsWith('data:image/png;base64,')
+          ? { text: chip.innerText }
+          : false;
+      })()`,
+      'image attachment thumbnail chip'
+    );
+    check(
+      'headless UI: image attachment shows a thumbnail chip in the composer',
+      Boolean(imageChip && imageChip.text.includes('pixel.png')),
+      'pixel.png (data:image/png;base64,...)'
+    );
+    await sendChat('describe this pixel');
+    const visionReply = await waitFor(
+      `(() => {
+        const rows = document.querySelectorAll('.chat-row.assistant');
+        const row = rows[rows.length - 1];
+        if (!row) return false;
+        const text = row.querySelector('.chat-text')?.textContent || '';
+        const footer = row.querySelector('.usage-footer')?.innerText || '';
+        return text.includes('mock-ui-reply: describe this pixel [1 image]') && footer.includes('17 total')
+          ? { text }
+          : false;
+      })()`,
+      'vision reply with image content part',
+      15000
+    );
+    check(
+      'headless UI: image attachment is sent to the model as a vision content part',
+      Boolean(visionReply && visionReply.text.includes('[1 image]')),
+      'mock-ui-reply: describe this pixel [1 image]'
+    );
 
     // 2b. Permission presets: Full access needs confirmation; Read Only blocks tools.
     await evaluate(`(() => {

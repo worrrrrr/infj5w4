@@ -112,12 +112,51 @@
 		attachments = attachments.filter((item) => item.id !== id);
 	}
 
+	function readAsDataUrl(file: File): Promise<string> {
+		return new Promise((resolve, reject) => {
+			const reader = new FileReader();
+			reader.onload = () => resolve(String(reader.result ?? ''));
+			reader.onerror = () => reject(reader.error ?? new Error('failed to read image'));
+			reader.readAsDataURL(file);
+		});
+	}
+
 	async function onAttachFiles(event: Event): Promise<void> {
 		const input = event.currentTarget as HTMLInputElement;
 		const files = Array.from(input.files ?? []);
 		input.value = '';
 		onerror(null);
 		for (const file of files) {
+			const isImage =
+				file.type.startsWith('image/') ||
+				/\.(png|jpe?g|webp|gif)$/i.test(file.name);
+			if (isImage) {
+				if (file.size > 3 * 1024 * 1024) {
+					onerror(`รูป ${file.name} ใหญ่เกิน 3 MB`);
+					continue;
+				}
+				try {
+					const dataUrl = await readAsDataUrl(file);
+					if (!dataUrl.startsWith('data:image/')) {
+						onerror(`ไม่รองรับชนิดไฟล์ ${file.name}`);
+						continue;
+					}
+					attachments = [
+						...attachments,
+						{
+							id: `${Date.now()}-${file.name}`,
+							name: file.name,
+							size: file.size,
+							content: '',
+							kind: 'image',
+							dataUrl
+						}
+					];
+				} catch (err) {
+					onerror(errorText(err));
+				}
+				continue;
+			}
 			if (file.size > 256 * 1024) {
 				onerror(`ไฟล์ ${file.name} ใหญ่เกิน 256 KB`);
 				continue;
@@ -131,7 +170,13 @@
 				const content = new TextDecoder().decode(bytes);
 				attachments = [
 					...attachments,
-					{ id: `${Date.now()}-${file.name}`, name: file.name, size: file.size, content }
+					{
+						id: `${Date.now()}-${file.name}`,
+						name: file.name,
+						size: file.size,
+						content,
+						kind: 'text'
+					}
 				];
 			} catch (err) {
 				onerror(errorText(err));
@@ -172,6 +217,9 @@
 		<div class="composer-attachments" aria-label="Attachments">
 			{#each attachments as attachment (attachment.id)}
 				<span class="attachment-chip">
+					{#if attachment.kind === 'image' && attachment.dataUrl}
+						<img class="attachment-thumb" src={attachment.dataUrl} alt={attachment.name} />
+					{/if}
 					<span class="attachment-name mono">{attachment.name}</span>
 					<span class="muted">{formatBytes(attachment.size)}</span>
 					<button
@@ -216,8 +264,8 @@
 							<button type="button" role="menuitem" onclick={() => runAction('attach-file')}>
 								<span class="composer-menu-glyph">📎</span>
 								<span class="composer-menu-text">
-									<span class="composer-menu-title">File</span>
-									<span class="composer-menu-desc">แนบไฟล์ข้อความ (≤ 256 KB) เข้าไปในข้อความ</span>
+									<span class="composer-menu-title">File / Image</span>
+									<span class="composer-menu-desc">แนบไฟล์ข้อความ (≤ 256 KB) หรือรูปภาพ PNG/JPG/WebP/GIF (≤ 3 MB) สำหรับโหมด Chat</span>
 								</span>
 							</button>
 							<button type="button" role="menuitem" onclick={() => runAction('plan')}>

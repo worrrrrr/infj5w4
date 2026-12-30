@@ -86,6 +86,13 @@
 				<div class="bubble-wrap">
 					<div class="chat-bubble {message.role} {message.ok === false ? 'failed' : ''}">
 						<pre class="chat-text">{message.content}</pre>
+						{#if message.images && message.images.length > 0}
+							<div class="chat-images">
+								{#each message.images as image, imageIndex (imageIndex)}
+									<img src={image} alt={`attachment ${imageIndex + 1}`} />
+								{/each}
+							</div>
+						{/if}
 						{#if message.plan}
 							<div class="chat-plan">
 								<div class="chat-plan-meta">

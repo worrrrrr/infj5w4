@@ -57,7 +57,14 @@ export const THEMES: { id: ThemeId; label: string }[] = [
 
 export type ChatMode = 'build' | 'chat' | 'plan';
 
-export type ChatAttachment = { id: string; name: string; size: number; content: string };
+export type ChatAttachment = {
+	id: string;
+	name: string;
+	size: number;
+	content: string;
+	kind: 'text' | 'image';
+	dataUrl?: string;
+};
 
 export type PlanStepReport = {
 	capability: string;
@@ -91,6 +98,7 @@ export type ChatMessage = {
 	planState?: PlanState;
 	planSession?: string;
 	usage?: TokenUsage | null;
+	images?: string[];
 };
 
 export type SessionSummary = {

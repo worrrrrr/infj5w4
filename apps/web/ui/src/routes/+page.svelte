@@ -30,7 +30,8 @@
 		buildAttachedMessage,
 		buildChatCommand,
 		buildModelOptions,
-		composerPlaceholder as placeholderForMode
+		composerPlaceholder as placeholderForMode,
+		imageAttachmentUrls
 	} from '#lib/format.ts';
 	import {
 		TABS,
@@ -566,19 +567,31 @@
 		}
 	}
 
-	async function runChatGoal(goal: string, display?: string): Promise<void> {
+	async function runChatGoal(
+		goal: string,
+		display?: string,
+		images: string[] = []
+	): Promise<void> {
 		const trimmed = goal.trim();
 		if (!trimmed || chatBusy) return;
 		chatError = null;
 		chatBusy = true;
 		chatMessages = [
 			...chatMessages,
-			{ id: `u-${Date.now()}`, role: 'user', content: display ?? trimmed }
+			{
+				id: `u-${Date.now()}`,
+				role: 'user',
+				content: display ?? trimmed,
+				images: images.length > 0 ? [...images] : undefined
+			}
 		];
 		void scrollChatToBottom();
 		try {
 			const session = chatSession.trim() || 'web';
-			const line = buildChatCommand(chatMode, trimmed, session, chatModel, chatEffort);
+			let line = buildChatCommand(chatMode, trimmed, session, chatModel, chatEffort);
+			if (chatMode === 'chat' && images.length > 0) {
+				line += ` --images=${quoteArg(images.join('|'))}`;
+			}
 			const response = await executeCommand(line);
 			const report =
 				response.data && typeof response.data === 'object' && 'plan' in response.data
@@ -629,10 +642,15 @@
 		const goal = chatInput.trim();
 		if (!goal) return;
 		const attachments = chatAttachments;
+		const images = imageAttachmentUrls(attachments);
+		if (images.length > 0 && chatMode !== 'chat') {
+			chatError = 'แนบรูปภาพได้เฉพาะโหมด Chat (vision) — เปลี่ยน Mode เป็น Chat ก่อน';
+			return;
+		}
 		chatInput = '';
 		chatAttachments = [];
 		const { goal: fullGoal, display } = buildAttachedMessage(goal, attachments);
-		void runChatGoal(fullGoal, display);
+		void runChatGoal(fullGoal, display, images);
 	}
 
 	function onComposerStatus(): void {
@@ -708,8 +726,9 @@
 		}
 		if (userIndex < 0) return;
 		const goal = chatMessages[userIndex].content;
+		const images = chatMessages[userIndex].images ?? [];
 		chatMessages = chatMessages.slice(0, userIndex);
-		void runChatGoal(goal);
+		void runChatGoal(goal, undefined, images);
 	}
 
 	async function copyMessage(message: ChatMessage): Promise<void> {

@@ -1117,3 +1117,141 @@ fn custom_instructions_are_injected_into_chat_system_prompt() {
     assert!(chat.ok, "{}", chat.output);
     assert_eq!(chat.output, "WOR42");
 }
+
+#[test]
+fn chat_with_images_sends_vision_content_parts() {
+    use base64::Engine as _;
+    let (core, _agent, _dir) = setup();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let expected_png =
+        base64::engine::general_purpose::STANDARD.encode([0x89u8, 0x50, 0x4e, 0x47, 1, 2, 3]);
+    let server = thread::spawn(move || {
+        for expected_images in 1..=2usize {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            let mut content_length = 0usize;
+            loop {
+                let mut header = String::new();
+                if reader.read_line(&mut header).unwrap() == 0 {
+                    break;
+                }
+                let trimmed = header.trim_end();
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = trimmed.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    content_length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0u8; content_length];
+            reader.read_exact(&mut body).unwrap();
+            let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let last = request["messages"].as_array().unwrap().last().unwrap();
+            assert_eq!(last["role"], "user");
+            let parts = last["content"]
+                .as_array()
+                .expect("vision content must be an array of parts");
+            assert_eq!(parts[0]["type"], "text");
+            let image_parts: Vec<&serde_json::Value> = parts
+                .iter()
+                .filter(|part| part["type"] == "image_url")
+                .collect();
+            assert_eq!(image_parts.len(), expected_images);
+            if expected_images == 1 {
+                assert_eq!(
+                    image_parts[0]["image_url"]["url"].as_str().unwrap(),
+                    format!("data:image/png;base64,{expected_png}")
+                );
+            } else {
+                assert_eq!(
+                    image_parts[0]["image_url"]["url"],
+                    "data:image/png;base64,AAAA"
+                );
+                assert_eq!(
+                    image_parts[1]["image_url"]["url"],
+                    "data:image/jpeg;base64,BBBB"
+                );
+            }
+            let content = format!("vision-ok-{expected_images}");
+            let response_body = serde_json::json!({
+                "choices": [{"message": {"role": "assistant", "content": content}}],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 3, "total_tokens": 23}
+            })
+            .to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response_body.len(),
+                response_body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+    });
+    core.set_config_value("ai.base_url", &format!("http://{addr}/v1/chat/completions"))
+        .unwrap();
+    core.set_config_value("ai.model", "vision-model").unwrap();
+    core.set_config_value("ai.api_key_env", "PATH").unwrap();
+    core.set_config_value("ai.enabled", "true").unwrap();
+
+    let image_dir = tempfile::tempdir().unwrap();
+    let png_path = image_dir.path().join("pixel.png");
+    std::fs::write(&png_path, [0x89u8, 0x50, 0x4e, 0x47, 1, 2, 3]).unwrap();
+    let png_arg = format!(
+        "--image={}",
+        png_path.display().to_string().replace('\\', "/")
+    );
+    let single = run_line(
+        &core,
+        &format!("chat describe image --session=img-test {png_arg}"),
+    );
+    assert!(single.ok, "{}", single.output);
+    assert_eq!(single.output, "vision-ok-1");
+    assert_eq!(single.data["images"], 1);
+    assert_eq!(single.data["usage"]["total_tokens"], 23);
+
+    let multi = run_line(
+        &core,
+        "chat two images --session=img-test --images=data:image/png;base64,AAAA|data:image/jpeg;base64,BBBB",
+    );
+    assert!(multi.ok, "{}", multi.output);
+    assert_eq!(multi.output, "vision-ok-2");
+    assert_eq!(multi.data["images"], 2);
+    server.join().unwrap();
+
+    let note = image_dir.path().join("note.txt");
+    std::fs::write(&note, "not an image").unwrap();
+    let bad_type = run_line(
+        &core,
+        &format!(
+            "chat bad --image={}",
+            note.display().to_string().replace('\\', "/")
+        ),
+    );
+    assert!(!bad_type.ok);
+    assert!(
+        bad_type.output.contains("unsupported image type"),
+        "{}",
+        bad_type.output
+    );
+    let missing = run_line(&core, "chat bad --image=/definitely/missing.png");
+    assert!(!missing.ok);
+    assert!(
+        missing.output.contains("cannot read image"),
+        "{}",
+        missing.output
+    );
+    let bad_data = run_line(&core, "chat bad --image=data:image/png;base64,");
+    assert!(!bad_data.ok);
+    assert!(
+        bad_data.output.contains("invalid image data URL"),
+        "{}",
+        bad_data.output
+    );
+}

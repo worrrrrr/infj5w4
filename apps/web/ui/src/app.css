@@ -2660,6 +2660,29 @@ select.panel-input {
 	max-width: 180px;
 }
 
+.attachment-thumb {
+	width: 22px;
+	height: 22px;
+	border-radius: 5px;
+	object-fit: cover;
+	border: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.chat-images {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 7px;
+	margin-top: 7px;
+}
+
+.chat-images img {
+	max-width: 170px;
+	max-height: 170px;
+	border-radius: 10px;
+	border: 1px solid rgba(148, 163, 184, 0.25);
+	background: #060a10;
+}
+
 .attachment-remove {
 	width: 18px;
 	height: 18px;

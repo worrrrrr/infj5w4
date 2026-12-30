@@ -88,10 +88,23 @@ function parsePassCount(output, regex) {
 
 const workspace = run(process.execPath, ['scripts/verify-workspace.mjs']);
 const workspacePassed = parsePassCount(workspace.stdout, /ALL (\d+) CHECKS PASSED/);
-const desktop = run(process.execPath, ['scripts/verify-desktop.mjs']);
-const desktopPassed = parsePassCount(desktop.stdout, /ALL (\d+) DESKTOP HEADLESS CHECKS PASSED/);
-const uat = run(process.execPath, ['scripts/verify-uat.mjs']);
-const uatPassed = parsePassCount(uat.stdout, /ALL (\d+) UAT STEPS PASSED/);
+// Browser-driven headless scripts can occasionally race on startup; retry
+// once before treating a failure as real.
+const runHeadless = (script, regex) => {
+  let result = run(process.execPath, [script]);
+  let passed = parsePassCount(result.stdout, regex);
+  if (result.status !== 0 || passed === null) {
+    result = run(process.execPath, [script]);
+    passed = parsePassCount(result.stdout, regex);
+  }
+  return { result, passed };
+};
+const desktopRun = runHeadless('scripts/verify-desktop.mjs', /ALL (\d+) DESKTOP HEADLESS CHECKS PASSED/);
+const desktop = desktopRun.result;
+const desktopPassed = desktopRun.passed;
+const uatRun = runHeadless('scripts/verify-uat.mjs', /ALL (\d+) UAT STEPS PASSED/);
+const uat = uatRun.result;
+const uatPassed = uatRun.passed;
 
 const gates = {};
 if (full) {

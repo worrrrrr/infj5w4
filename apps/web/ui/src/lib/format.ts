@@ -50,15 +50,28 @@ export function buildChatCommand(
 	return line;
 }
 
+/** Image data URLs from attachments (for vision content parts). */
+export function imageAttachmentUrls(attachments: ChatAttachment[]): string[] {
+	return attachments
+		.filter((item) => item.kind === 'image' && item.dataUrl)
+		.map((item) => item.dataUrl as string);
+}
+
 /** Expand attached text files into the prompt sent to WOR, plus the text shown in the bubble. */
 export function buildAttachedMessage(
 	goal: string,
 	attachments: ChatAttachment[]
 ): { goal: string; display: string } {
 	if (attachments.length === 0) return { goal, display: goal };
-	const names = attachments.map((item) => `📎 ${item.name}`).join('  ');
-	const goalWithFiles = `${goal}\n\n${attachments
-		.map((item) => `[Attached file: ${item.name}]\n${item.content}`)
-		.join('\n\n')}`;
+	const names = attachments
+		.map((item) => `${item.kind === 'image' ? '🖼' : '📎'} ${item.name}`)
+		.join('  ');
+	const textAttachments = attachments.filter((item) => item.kind !== 'image');
+	const goalWithFiles =
+		textAttachments.length === 0
+			? goal
+			: `${goal}\n\n${textAttachments
+					.map((item) => `[Attached file: ${item.name}]\n${item.content}`)
+					.join('\n\n')}`;
 	return { goal: goalWithFiles, display: `${goal}\n${names}` };
 }

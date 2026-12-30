@@ -3,7 +3,7 @@
 // a mock OpenAI-compatible provider, and asserts each feature step by step.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import net from 'node:net';
@@ -121,8 +121,27 @@ const mockProvider = createServer((req, res) => {
       res.end(JSON.stringify({ error: { message: 'unexpected model' } }));
       return;
     }
-    const last = parsed.messages[parsed.messages.length - 1]?.content ?? '';
-    let content = `mock-ai: ${last}`;
+    const lastMessage = parsed.messages?.[parsed.messages.length - 1];
+    let last = '';
+    const imageParts = [];
+    if (Array.isArray(lastMessage?.content)) {
+      for (const part of lastMessage.content) {
+        if (part?.type === 'text') last += part.text ?? '';
+        if (part?.type === 'image_url') imageParts.push(part.image_url?.url ?? '');
+      }
+    } else {
+      last = lastMessage?.content ?? '';
+    }
+    if (
+      imageParts.length > 0 &&
+      imageParts.some((url) => !/^data:image\/[a-z0-9+.-]+;base64,/.test(String(url)))
+    ) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'invalid image data url' } }));
+      return;
+    }
+    let content =
+      imageParts.length > 0 ? `mock-vision(${imageParts.length}): ${last}` : `mock-ai: ${last}`;
     if (parsed.model === 'verify-alt-model') {
       if (parsed.reasoning_effort !== 'high') {
         res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -695,6 +714,46 @@ async function main() {
         chat.data.usage?.total_tokens === 17,
       `${chat.output} usage=${JSON.stringify(chat.data?.usage)}`
     );
+    // Vision: image attachments become image_url content parts on the final
+    // user message (file path and data URLs, single and multiple images).
+    const pixelPath = join(dataDir, 'pixel.png');
+    writeFileSync(pixelPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
+    const visionFile = await command(
+      `chat describe image --session=verify-vision --image=${pixelPath.replace(/\\/g, '/')}`
+    );
+    check(
+      'chat --image encodes a local image file as a vision content part',
+      visionFile.ok &&
+        visionFile.output === 'mock-vision(1): describe image' &&
+        visionFile.data?.images === 1 &&
+        visionFile.data?.usage?.total_tokens === 17,
+      `${visionFile.output} images=${visionFile.data?.images}`
+    );
+    const visionMulti = await command(
+      'chat two images --session=verify-vision --images=data:image/png;base64,AAAA|data:image/jpeg;base64,BBBB'
+    );
+    check(
+      'chat --images sends multiple image data URLs as content parts',
+      visionMulti.ok &&
+        visionMulti.output === 'mock-vision(2): two images' &&
+        visionMulti.data?.images === 2,
+      `${visionMulti.output} images=${visionMulti.data?.images}`
+    );
+    const visionBadType = await command('chat bad --session=verify-vision --image=README.md');
+    check(
+      'chat --image rejects unsupported file types',
+      !visionBadType.ok && /unsupported image type/.test(visionBadType.output),
+      visionBadType.output
+    );
+    const visionBadData = await command(
+      'chat bad --session=verify-vision --image=data:image/png;base64,'
+    );
+    check(
+      'chat --image rejects malformed data URLs',
+      !visionBadData.ok && /invalid image data URL/.test(visionBadData.output),
+      visionBadData.output
+    );
+
     const models = await command('models');
     check(
       'models command fetches provider catalog',
