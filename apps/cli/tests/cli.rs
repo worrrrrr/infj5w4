@@ -172,7 +172,7 @@ fn help_version_and_overview_commands() {
     assert_eq!(status["backends"]["total"], 3);
     assert_eq!(status["backends"]["healthy"], 3);
     assert_eq!(status["backends"]["unhealthy"], 0);
-    assert_eq!(status["scheduler"]["workers"].as_u64().unwrap() >= 1, true);
+    assert!(status["scheduler"]["workers"].as_u64().unwrap() >= 1);
     assert_eq!(status["principal"]["name"], "local");
     assert_eq!(status["principal"]["role"], "admin");
     assert_eq!(

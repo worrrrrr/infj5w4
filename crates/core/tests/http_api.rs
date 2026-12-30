@@ -30,9 +30,11 @@ const WORKER_FIXTURE: &str = env!("CARGO_BIN_EXE_wor-rpc-worker-fixture");
 
 fn test_config(dir: &std::path::Path) -> Config {
     let data_dir = dir.join("data");
-    let mut config = Config::default();
-    config.data_dir = data_dir.clone();
-    config.path = Some(data_dir.join("config.json"));
+    let mut config = Config {
+        data_dir: data_dir.clone(),
+        path: Some(data_dir.join("config.json")),
+        ..Default::default()
+    };
     config.scheduler.workers = 2;
     config.scheduler.task_timeout_ms = 8_000;
     config

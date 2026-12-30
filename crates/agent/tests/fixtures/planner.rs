@@ -86,11 +86,8 @@ fn main() -> ExitCode {
     }
 
     // Default plan: a two-step plan with a math and an astrology step.
-    println!(
-        "{}{}",
-        "Here is your plan:\n",
-        r#"{"steps":[{"capability":"math.evaluate","input":{"expression":"6 * 7"},"description":"fixture math"},{"capability":"astro.moon","input":{"date":"2024-04-08"},"description":"fixture moon"}]}"#
-    );
+    let plan = r#"{"steps":[{"capability":"math.evaluate","input":{"expression":"6 * 7"},"description":"fixture math"},{"capability":"astro.moon","input":{"date":"2024-04-08"},"description":"fixture moon"}]}"#;
+    println!("Here is your plan:\n{plan}");
     let _ = io::stdout().flush();
     ExitCode::SUCCESS
 }

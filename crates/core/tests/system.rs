@@ -23,9 +23,11 @@ fn cap(name: &str) -> Capability {
 
 fn test_config(dir: &Path) -> Config {
     let data_dir = dir.join("data");
-    let mut config = Config::default();
-    config.data_dir = data_dir.clone();
-    config.path = Some(data_dir.join("config.json"));
+    let mut config = Config {
+        data_dir: data_dir.clone(),
+        path: Some(data_dir.join("config.json")),
+        ..Default::default()
+    };
     config.scheduler.workers = 2;
     config.scheduler.task_timeout_ms = 5_000;
     config
@@ -745,7 +747,7 @@ fn tokens_permissions_and_anonymous_roles() {
     let operator = api.authenticate(Some(&operator_secret)).unwrap();
     assert_eq!(operator.name, "ops");
     assert_eq!(operator.role, Role::Operator);
-    assert!(api.execute_line(&operator, "token list").unwrap().ok == false);
+    assert!(!api.execute_line(&operator, "token list").unwrap().ok);
     assert!(api.submit_task(&operator, math_request("1+1")).is_ok());
 
     // Viewer token cannot execute tasks or commands like `run`.

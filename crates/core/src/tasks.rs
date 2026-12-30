@@ -251,13 +251,12 @@ impl CoreInner {
             .preferred
             .get(capability.as_str())
             .cloned();
-        if let Some(preferred_id) = preferred {
-            if let Some(entry) = operational
+        if let Some(preferred_id) = preferred
+            && let Some(entry) = operational
                 .iter()
                 .find(|entry| entry.descriptor.id == preferred_id)
-            {
-                return Ok(Arc::clone(entry));
-            }
+        {
+            return Ok(Arc::clone(entry));
         }
         let index = {
             let mut counters = lock_mutex(&self.round_robin);

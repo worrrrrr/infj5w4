@@ -1,0 +1,237 @@
+# WOR
+
+WOR is a modular, local-first orchestration system written in Rust. It combines a capability-based task scheduler, isolated backends, embedded persistence, role-based security, an optional planning agent, and multiple frontends (CLI/TUI, HTTP + web UI, and a native desktop app) on top of one shared core.
+
+## Features
+
+- **Capability-based backends** — embedded math, astrology and shell backends, plus external `process` and `remote` backends speaking a JSON-lines RPC protocol.
+- **Task scheduler** — queued/running task lifecycle, worker pool, timeouts, cancellation of queued work, round-robin routing and per-capability preferred backends.
+- **Failure isolation** — failing initialization, backend errors and panics are contained and reported as health state instead of crashing the system.
+- **Embedded persistence** — tasks, events, configuration, tokens and agent memory survive restarts using `redb` and JSON files.
+- **Security** — API tokens with `viewer`, `operator` and `admin` roles; configurable anonymous role (including `none` to require a token).
+- **Agent** — deterministic rule-based planner that turns natural-language goals into capability steps. Can optionally delegate planning to an external command, with fallback to rules.
+- **Multiple frontends** — `wor` CLI and interactive TUI, `wor-server` HTTP/JSON API with a SvelteKit web UI, and `wor-desktop` built with eframe/egui.
+- **Built-in command language** — `run`, `submit`, `task`, `events`, `config`, `token`, `memory`, `ask`, `plan`, and more, shared by every interface.
+
+## Workspace layout
+
+| Path | Crate / app | Description |
+| --- | --- | --- |
+| `crates/model` | `wor-model` | Shared domain models (capabilities, tasks, principals, health) |
+| `crates/event` | `wor-event` | In-process event bus and typed system events |
+| `crates/config` | `wor-config` | Configuration loading, validation, env overrides and persistence |
+| `crates/storage` | `wor-storage` | Embedded `redb` storage for tasks, events and key-value data |
+| `crates/security` | `wor-security` | Token authentication and role-based permissions |
+| `crates/context` | `wor-context` | Session memory and conversation context |
+| `crates/interface` | `wor-interface` | Backend contracts, JSON-lines RPC protocol and HTTP API |
+| `crates/command` | `wor-command` | Command language parser and shell execution backend |
+| `crates/calc` | `wor-calc` | Math evaluation backend (`math.evaluate`) |
+| `crates/astro` | `wor-astro` | Low-precision astrology backend (`astro.*`) |
+| `crates/core` | `wor-core` | Registry, scheduler, routing, commands and system API |
+| `crates/agent` | `wor-agent` | Goal planning and execution layer |
+| `crates/console` | `wor-console` | Interactive terminal UI and scripted console |
+| `crates/desktop` | `wor-desktop` | Native desktop UI library (eframe/egui) |
+| `apps/cli` | `wor-cli` | `wor` CLI/TUI/server command and `wor-worker` backend process |
+| `apps/web` | `wor-web` | `wor-server` HTTP/JSON server and static host for the web UI |
+| `apps/web/ui` | `wor-ui` | SvelteKit single-page web UI |
+| `apps/desktop` | `wor-desktop-app` | `wor-desktop` native application binary |
+
+## Requirements
+
+- Rust **1.85+** (the workspace uses the 2024 edition)
+- Node.js **22+** and npm (only needed to build or check the web UI)
+- Linux desktop builds may need X11/Wayland/GL development packages (the CI workflow installs them)
+
+## Quick start
+
+Build the workspace:
+
+```sh
+cargo build --release
+```
+
+Run a capability from the CLI:
+
+```sh
+cargo run -p wor-cli --bin wor -- run math.evaluate expression=6*7
+cargo run -p wor-cli --bin wor -- run astro.sun '{"date":"2024-04-08"}'
+cargo run -p wor-cli --bin wor -- run shell.exec command="echo hello"
+```
+
+Ask the agent to plan and execute a goal:
+
+```sh
+cargo run -p wor-cli --bin wor -- ask "what is the moon phase on 2024-04-08?"
+cargo run -p wor-cli --bin wor -- plan "compute 12 * (3 + 4)"
+```
+
+Explore the system:
+
+```sh
+wor status
+wor health --refresh
+wor backends
+wor capabilities
+wor help
+wor tui
+```
+
+All commands accept `--json` for machine-readable output, plus global `--config <path>` and `--data-dir <path>` options.
+
+### HTTP server and web UI
+
+Build the web UI, then start the server:
+
+```sh
+cd apps/web/ui
+npm ci
+npm run build
+cd ../../..
+
+cargo run -p wor-web --bin wor-server -- --addr 127.0.0.1:8787
+```
+
+The server probes its own API when given `--check`:
+
+```sh
+cargo run -p wor-web --bin wor-server -- --check
+```
+
+Web UI development uses Vite with `/api` proxied to `http://127.0.0.1:8787`:
+
+```sh
+cd apps/web/ui
+npm run dev
+```
+
+### Desktop app
+
+```sh
+cargo run -p wor-desktop-app --bin wor-desktop
+```
+
+For a headless startup check (no window or display server required):
+
+```sh
+cargo run -p wor-desktop-app --bin wor-desktop -- --check --json
+```
+
+## Built-in capabilities
+
+| Capability | Backend | Input | Notes |
+| --- | --- | --- | --- |
+| `math.evaluate` | `embedded.calc` | `{"expression": "6 * 7"}` | Arithmetic, functions and constants; division by zero and parse errors fail the task cleanly |
+| `astro.sun` | `embedded.astro` | `{"date": "YYYY-MM-DD[THH:MM[:SS][Z\|±HH:MM]]"}` | Sun sign and longitude; defaults to now |
+| `astro.moon` | `embedded.astro` | same as above | Moon position, phase, illumination |
+| `astro.planets` | `embedded.astro` | same as above | Mercury through Neptune |
+| `astro.chart` | `embedded.astro` | same as above | Combined chart |
+| `shell.exec` | `embedded.shell` | `{"command": "..."}` | Runs a shell command with captured stdout/stderr |
+
+CLI shorthand accepts either `key=value` arguments or an inline JSON object.
+
+## Command reference
+
+```text
+help [command]                      List commands or describe one
+status | health [--refresh]         System overview and backend health
+backends | capabilities             Inspect registered backends/capabilities
+run <capability> [input...]         Execute a capability synchronously
+submit <capability> [input...]      Queue a capability in the background
+task list|show|wait|cancel ...      Inspect and control tasks
+events [--limit=N]                  Show recent events
+config show|get|set|init|path ...   Inspect or update configuration
+token create|list|revoke ...        Manage API tokens (admin)
+memory sessions|show|clear ...      Inspect or clear agent memory
+ask <goal> [--session=name]         Plan and execute a goal with the agent
+plan <goal>                         Show the agent's plan without executing
+version | whoami                    Version and current principal
+tui                                 Interactive terminal interface
+serve                               Start the HTTP/JSON API and web UI server
+```
+
+## HTTP API
+
+The server binds to `127.0.0.1:8787` by default and serves the built web UI (or an explicit `--static-dir`) alongside the API.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/health[?refresh=1]` | Overall and per-backend health |
+| `GET` | `/api/status` | System status overview |
+| `GET` | `/api/backends` | Registered backends and stats |
+| `GET` | `/api/capabilities` | Capabilities and their providers |
+| `GET` | `/api/tasks?limit=N` | Recent tasks |
+| `GET` | `/api/tasks/{id}` | One task |
+| `POST` | `/api/tasks[?wait=true]` | Submit a task |
+| `POST` | `/api/tasks/{id}/wait` | Wait for a task |
+| `POST` | `/api/tasks/{id}/cancel` | Cancel a queued task |
+| `POST` | `/api/commands` | Execute a command line (`{"input":"status"}`) |
+| `GET` | `/api/events?limit=N` | Recent persisted events |
+
+Send `Authorization: Bearer <token>` to act with a token's role. Tokens are created with:
+
+```sh
+wor token create ci --role=operator
+```
+
+By default unauthenticated callers get the `operator` role. Set `security.anonymous_role` to `viewer`, `operator`, `admin` or `none` (token required for every remote call) as needed.
+
+## Configuration
+
+Data lives in `~/.wor` by default (overridable with `WOR_DATA_DIR` or `--data-dir`). The config file is `<data_dir>/config.json` unless `WOR_CONFIG` or `--config` is given. Precedence from lowest to highest: built-in defaults, config file, environment variables, explicit CLI flags.
+
+Main sections include:
+
+- `logging.level`
+- `scheduler.workers`, `scheduler.task_timeout_ms`
+- `routing.preferred.<capability>` — preferred backend id per capability
+- `ai.enabled`, `ai.command`, `ai.args`, `ai.timeout_ms`, `ai.session_window`, `ai.fallback_to_rules`
+- `server.addr`, `server.static_dir`, `server.cors_origin`
+- `security.anonymous_role`
+- `storage.event_history`
+- `external_backends` — list of process/remote backend definitions
+
+Environment variables: `WOR_CONFIG`, `WOR_DATA_DIR`, `WOR_LOG_LEVEL`, `WOR_API_ADDR`, `WOR_STATIC_DIR`, `WOR_CORS_ORIGIN`, `WOR_ANONYMOUS_ROLE`, `WOR_AI_ENABLED`, `WOR_AI_COMMAND`.
+
+### External backends
+
+External backends speak the JSON-lines RPC protocol and are configured in `config.json`:
+
+```json
+{
+  "external_backends": [
+    {
+      "id": "process.shell",
+      "strategy": "process",
+      "endpoint": "path/to/wor-worker",
+      "args": [],
+      "enabled": true,
+      "timeout_ms": 2000
+    }
+  ]
+}
+```
+
+`strategy` is `process` (long-lived worker over stdin/stdout) or `remote` (stateless TCP endpoint `host:port`). The bundled `wor-worker` binary serves the shell backend over this protocol. A worker crash, hang or protocol error only affects that backend; the core isolates and reports it.
+
+## Development
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --no-fail-fast
+```
+
+Web UI checks:
+
+```sh
+cd apps/web/ui
+npm ci
+npm run check
+npm run build
+```
+
+CI runs all of the above on pushes to `master`/`main`, pull requests and manual dispatches via `.github/workflows/ci.yml`.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

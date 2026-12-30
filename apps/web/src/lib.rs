@@ -116,13 +116,13 @@ pub fn server_check(core: &Core, static_dir: Option<PathBuf>) -> Result<String, 
             })
             .unwrap_or(0);
 
-        if let Some(dir) = &static_dir {
-            if !dir.is_dir() {
-                return Err(format!(
-                    "static directory '{}' does not exist",
-                    dir.display()
-                ));
-            }
+        if let Some(dir) = &static_dir
+            && !dir.is_dir()
+        {
+            return Err(format!(
+                "static directory '{}' does not exist",
+                dir.display()
+            ));
         }
 
         let backend_count = health

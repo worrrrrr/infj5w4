@@ -115,24 +115,23 @@ impl AgentRuntime {
             _ => Vec::new(),
         };
 
-        if config.ai.enabled {
-            if let Some(command) = config
+        if config.ai.enabled
+            && let Some(command) = config
                 .ai
                 .command
                 .as_deref()
                 .map(str::trim)
                 .filter(|c| !c.is_empty())
-            {
-                match external_plan(&config.ai, command, goal, &available, &recent) {
-                    Ok(plan) => return Ok(plan),
-                    Err(err) => {
-                        if !config.ai.fallback_to_rules {
-                            return Err(AgentError::Planning(err));
-                        }
-                        let mut plan = rule_plan(goal, &available, Some(&today));
-                        plan.fallback_reason = Some(err);
-                        return Ok(plan);
+        {
+            match external_plan(&config.ai, command, goal, &available, &recent) {
+                Ok(plan) => return Ok(plan),
+                Err(err) => {
+                    if !config.ai.fallback_to_rules {
+                        return Err(AgentError::Planning(err));
                     }
+                    let mut plan = rule_plan(goal, &available, Some(&today));
+                    plan.fallback_reason = Some(err);
+                    return Ok(plan);
                 }
             }
         }
