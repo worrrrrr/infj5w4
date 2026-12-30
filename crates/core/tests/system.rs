@@ -2787,3 +2787,204 @@ fn git_status_diff_stage_commit_in_temp_repo() {
 
     core.shutdown().unwrap();
 }
+
+#[test]
+fn update_check_and_verified_download() {
+    use sha2::{Digest, Sha256};
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    let artifact: Vec<u8> = b"WOR update artifact payload\n".to_vec();
+    let artifact_len = artifact.len();
+    let artifact_sha = format!("{:x}", Sha256::digest(&artifact));
+    let artifact_sha_for_server = artifact_sha.clone();
+    let artifact_for_server = artifact.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        for _ in 0..7 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            let path = request_line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("")
+                .to_string();
+            loop {
+                let mut header = String::new();
+                if reader.read_line(&mut header).unwrap() == 0 || header.trim().is_empty() {
+                    break;
+                }
+            }
+            match path.as_str() {
+                "/artifact.bin" => {
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        artifact_for_server.len()
+                    );
+                    stream.write_all(response.as_bytes()).unwrap();
+                    stream.write_all(&artifact_for_server).unwrap();
+                }
+                "/release.json" => {
+                    let body = serde_json::json!({
+                        "version": "9.9.9",
+                        "channel": "stable",
+                        "notes": "big release",
+                        "url": "artifact.bin",
+                        "sha256": artifact_sha_for_server,
+                        "size": artifact_len
+                    })
+                    .to_string();
+                    write_json(&mut stream, "200 OK", &body);
+                }
+                "/uptodate.json" => {
+                    let body =
+                        serde_json::json!({"version": "0.0.9", "channel": "beta"}).to_string();
+                    write_json(&mut stream, "200 OK", &body);
+                }
+                "/bad.json" => {
+                    let body = serde_json::json!({"version": "nightly"}).to_string();
+                    write_json(&mut stream, "200 OK", &body);
+                }
+                "/mismatch.json" => {
+                    let body = serde_json::json!({
+                        "version": "9.9.9",
+                        "url": "artifact.bin",
+                        "sha256": "0".repeat(64)
+                    })
+                    .to_string();
+                    write_json(&mut stream, "200 OK", &body);
+                }
+                other => panic!("unexpected request path: {other}"),
+            }
+            stream.flush().unwrap();
+        }
+    });
+    fn write_json(stream: &mut std::net::TcpStream, status: &str, body: &str) {
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+    let base = format!("http://{addr}");
+
+    let missing = core.execute_line(&ctx, "update check");
+    assert!(!missing.ok);
+    assert!(
+        missing.output.contains("no update manifest URL configured"),
+        "{}",
+        missing.output
+    );
+    let bad_scheme = core.execute_line(&ctx, "update check --manifest=file:///etc/passwd");
+    assert!(!bad_scheme.ok);
+    assert!(
+        bad_scheme.output.contains("must start with http"),
+        "{}",
+        bad_scheme.output
+    );
+    let no_output = core.execute_line(
+        &ctx,
+        &format!("update download --manifest={base}/release.json"),
+    );
+    assert!(!no_output.ok);
+    assert!(
+        no_output.output.contains("missing argument"),
+        "{}",
+        no_output.output
+    );
+
+    let available = core.execute_line(
+        &ctx,
+        &format!("update check --manifest={base}/release.json"),
+    );
+    assert!(available.ok, "{}", available.output);
+    assert_eq!(available.data["current"], wor_core::VERSION);
+    assert_eq!(available.data["latest"], "9.9.9");
+    assert_eq!(available.data["update_available"], true);
+    assert_eq!(available.data["up_to_date"], false);
+    assert_eq!(available.data["channel"], "stable");
+    assert_eq!(available.data["notes"], "big release");
+    assert_eq!(available.data["url"], "artifact.bin");
+    assert!(
+        available.output.starts_with("update available: 9.9.9"),
+        "{}",
+        available.output
+    );
+
+    let up_to_date = core.execute_line(
+        &ctx,
+        &format!("update check --manifest={base}/uptodate.json"),
+    );
+    assert!(up_to_date.ok, "{}", up_to_date.output);
+    assert_eq!(up_to_date.data["update_available"], false);
+    assert_eq!(up_to_date.data["up_to_date"], true);
+    assert_eq!(up_to_date.data["channel"], "beta");
+    assert!(
+        up_to_date.output.starts_with("up to date:"),
+        "{}",
+        up_to_date.output
+    );
+
+    let invalid = core.execute_line(&ctx, &format!("update check --manifest={base}/bad.json"));
+    assert!(!invalid.ok);
+    assert!(
+        invalid.output.contains("not a valid version number"),
+        "{}",
+        invalid.output
+    );
+
+    let out_dir = tempfile::tempdir().unwrap();
+    let target = out_dir.path().join("downloaded-update.bin");
+    let downloaded = core.execute_line(
+        &ctx,
+        &format!(
+            "update download --manifest={base}/release.json --output={}",
+            target.display().to_string().replace('\\', "/")
+        ),
+    );
+    assert!(downloaded.ok, "{}", downloaded.output);
+    assert_eq!(downloaded.data["bytes"], artifact.len() as u64);
+    assert_eq!(downloaded.data["sha256"], artifact_sha);
+    assert_eq!(downloaded.data["verified"], true);
+    assert_eq!(downloaded.data["version"], "9.9.9");
+    assert_eq!(std::fs::read(&target).unwrap(), artifact);
+    assert!(
+        downloaded.output.contains("sha256 verified"),
+        "{}",
+        downloaded.output
+    );
+
+    let bad_target = out_dir.path().join("mismatch.bin");
+    let mismatch = core.execute_line(
+        &ctx,
+        &format!(
+            "update download --manifest={base}/mismatch.json --output={}",
+            bad_target.display().to_string().replace('\\', "/")
+        ),
+    );
+    assert!(!mismatch.ok);
+    assert!(
+        mismatch.output.contains("sha256 mismatch"),
+        "{}",
+        mismatch.output
+    );
+    assert!(!bad_target.exists(), "mismatched artifact must be removed");
+    let bad_action = core.execute_line(&ctx, "update fly");
+    assert!(!bad_action.ok);
+    assert!(
+        bad_action.output.contains("unknown update action"),
+        "{}",
+        bad_action.output
+    );
+
+    server.join().unwrap();
+    core.shutdown().unwrap();
+}

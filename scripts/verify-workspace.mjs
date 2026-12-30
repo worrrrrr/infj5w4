@@ -2,8 +2,9 @@
 // End-to-end checker for the WOR workspace: spawns a real wor-server process,
 // a mock OpenAI-compatible provider, and asserts each feature step by step.
 import { spawn, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import net from 'node:net';
@@ -45,6 +46,47 @@ const mockProvider = createServer((req, res) => {
     if (req.method === 'GET' && req.url === '/generated.png') {
       res.writeHead(200, { 'Content-Type': 'image/png' });
       res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/update-artifact.bin') {
+      const artifact = Buffer.from('WOR update artifact\n');
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': artifact.length
+      });
+      res.end(artifact);
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/release.json') {
+      const artifact = Buffer.from('WOR update artifact\n');
+      const sha = createHash('sha256').update(artifact).digest('hex');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          version: '9.9.9',
+          channel: 'stable',
+          notes: 'verify update release',
+          url: 'update-artifact.bin',
+          sha256: sha,
+          size: artifact.length
+        })
+      );
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/uptodate.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ version: '0.0.9', channel: 'beta' }));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/mismatch.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          version: '9.9.9',
+          url: 'update-artifact.bin',
+          sha256: '0'.repeat(64)
+        })
+      );
       return;
     }
     if (req.method === 'GET' && req.url === '/page') {
@@ -917,6 +959,76 @@ async function main() {
       `${imageBadSize.output.slice(0, 60)} | ${imageUsage.output.slice(0, 60)}`
     );
 
+    // Update check / verified download against mock release manifests.
+    const updateArtifact = Buffer.from('WOR update artifact\n');
+    const updateArtifactSha = createHash('sha256').update(updateArtifact).digest('hex');
+    const providerBase = `http://127.0.0.1:${providerPort}`;
+    const updateMissing = await command('update check');
+    const updateBadScheme = await command('update check --manifest=file:///etc/passwd');
+    check(
+      'update check requires an http(s) manifest URL',
+      !updateMissing.ok &&
+        /no update manifest URL configured/.test(updateMissing.output) &&
+        !updateBadScheme.ok &&
+        /must start with http/.test(updateBadScheme.output),
+      updateMissing.output.slice(0, 90)
+    );
+    const updateAvailable = await command(
+      `update check --manifest=${providerBase}/release.json`
+    );
+    check(
+      'update check reports a newer version from the release manifest',
+      updateAvailable.ok &&
+        updateAvailable.data?.latest === '9.9.9' &&
+        updateAvailable.data?.current === '0.1.0' &&
+        updateAvailable.data?.update_available === true &&
+        updateAvailable.data?.up_to_date === false &&
+        updateAvailable.data?.channel === 'stable' &&
+        updateAvailable.data?.notes === 'verify update release' &&
+        updateAvailable.data?.url === 'update-artifact.bin' &&
+        updateAvailable.output.startsWith('update available: 9.9.9'),
+      updateAvailable.output
+    );
+    const updateCurrent = await command(
+      `update check --manifest=${providerBase}/uptodate.json`
+    );
+    check(
+      'update check reports up to date when the manifest is older than the running version',
+      updateCurrent.ok &&
+        updateCurrent.data?.update_available === false &&
+        updateCurrent.data?.up_to_date === true &&
+        updateCurrent.data?.channel === 'beta' &&
+        updateCurrent.output.startsWith('up to date:'),
+      updateCurrent.output
+    );
+    const updateOut = join(dataDir, 'downloaded-update.bin').replace(/\\/g, '/');
+    const updateDownloaded = await command(
+      `update download --manifest=${providerBase}/release.json --output=${updateOut}`
+    );
+    check(
+      'update download saves the artifact and verifies its sha256',
+      updateDownloaded.ok &&
+        updateDownloaded.data?.verified === true &&
+        updateDownloaded.data?.bytes === updateArtifact.length &&
+        updateDownloaded.data?.sha256 === updateArtifactSha &&
+        updateDownloaded.data?.version === '9.9.9' &&
+        updateDownloaded.output.includes('sha256 verified') &&
+        existsSync(updateOut) &&
+        readFileSync(updateOut).toString() === 'WOR update artifact\n',
+      updateDownloaded.output
+    );
+    const updateMismatchOut = join(dataDir, 'mismatch-update.bin');
+    const updateMismatch = await command(
+      `update download --manifest=${providerBase}/mismatch.json --output=${updateMismatchOut.replace(/\\/g, '/')}`
+    );
+    check(
+      'update download rejects sha256 mismatches and removes the partial file',
+      !updateMismatch.ok &&
+        /sha256 mismatch/.test(updateMismatch.output) &&
+        !existsSync(updateMismatchOut),
+      updateMismatch.output.slice(0, 100)
+    );
+
     const models = await command('models');
     check(
       'models command fetches provider catalog',
@@ -1708,6 +1820,78 @@ async function main() {
         /HTTP 401/.test(oauthAfterLogout.output) &&
         oauthRemoved.ok,
       oauthAfterLogout.output.slice(0, 100)
+    );
+
+    // Desktop packaging: portable bundle with release manifest + checksums.
+    const packageOut = join(dataDir, 'dist');
+    const binaryName = process.platform === 'win32' ? 'wor-desktop.exe' : 'wor-desktop';
+    let packageLog = '';
+    let packageError = '';
+    try {
+      packageLog = execFileSync(
+        process.execPath,
+        [
+          'scripts/package-desktop.mjs',
+          '--profile=debug',
+          '--skip-build',
+          `--out=${packageOut}`
+        ],
+        { cwd: root, encoding: 'utf8' }
+      );
+    } catch (err) {
+      packageError = String(err.stderr || err.message || err);
+    }
+    const packageBundleLine = packageLog
+      .split(/\r?\n/)
+      .find((line) => line.startsWith('PACKAGE bundle='));
+    const packageBundle = packageBundleLine
+      ? packageBundleLine.slice('PACKAGE bundle='.length)
+      : '';
+    let packageOk = false;
+    let packageDetail = packageError.slice(0, 120);
+    if (packageBundle && existsSync(join(packageBundle, 'release.json'))) {
+      try {
+        const release = JSON.parse(readFileSync(join(packageBundle, 'release.json'), 'utf8'));
+        const updateManifest = JSON.parse(readFileSync(join(packageOut, 'update.json'), 'utf8'));
+        const sums = readFileSync(join(packageBundle, 'SHA256SUMS.txt'), 'utf8');
+        const binaryFile = join(packageBundle, binaryName);
+        const binaryEntry = release.files?.find((file) => file.path === binaryName);
+        const actualBinarySha = existsSync(binaryFile)
+          ? createHash('sha256').update(readFileSync(binaryFile)).digest('hex')
+          : '';
+        const zipName = readdirSync(packageOut).find((name) => name.endsWith('.zip'));
+        const zipFile = zipName ? join(packageOut, zipName) : '';
+        const actualZipSha = zipFile
+          ? createHash('sha256').update(readFileSync(zipFile)).digest('hex')
+          : '';
+        packageDetail = `version=${release.version} files=${release.files?.length} bytes=${release.total_bytes} zip=${zipName || 'none'} zipShaOk=${actualZipSha === updateManifest.sha256}`;
+        packageOk =
+          packageLog.includes('PACKAGE update_manifest=') &&
+          packageLog.includes('PACKAGE zip=') &&
+          existsSync(binaryFile) &&
+          existsSync(join(packageBundle, 'ui', 'index.html')) &&
+          existsSync(join(packageBundle, 'release.json')) &&
+          existsSync(join(packageBundle, 'SHA256SUMS.txt')) &&
+          release.version === '0.1.0' &&
+          Array.isArray(release.files) &&
+          release.files.length >= 4 &&
+          release.files.every((file) => /^[0-9a-f]{64}$/.test(file.sha256)) &&
+          binaryEntry?.sha256 === actualBinarySha &&
+          sums.includes(`${actualBinarySha}  ${binaryName}`) &&
+          updateManifest.version === '0.1.0' &&
+          updateManifest.channel === 'stable' &&
+          Boolean(zipName) &&
+          updateManifest.url === zipName &&
+          updateManifest.sha256 === actualZipSha &&
+          updateManifest.size === readFileSync(zipFile).length;
+      } catch (err) {
+        packageDetail = `parse error: ${err.message}`;
+      }
+    }
+    check(
+      'package-desktop.mjs builds a portable bundle with release.json, update.json and SHA256SUMS',
+      packageOk,
+      packageDetail
     );
 
     const totalMs = timings.reduce((sum, item) => sum + item.ms, 0);

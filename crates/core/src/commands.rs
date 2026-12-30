@@ -110,6 +110,11 @@ fn builtin_specs() -> Vec<CommandSpec> {
             "Inspect git status/diffs and stage or commit changes in the workspace repository",
         ),
         CommandSpec::new(
+            "update",
+            "update <check|download> [--manifest=url] [--output=path]",
+            "Check a release manifest for updates or download and SHA-256 verify a release artifact",
+        ),
+        CommandSpec::new(
             "skills",
             "skills <list|show|enable|disable|install|remove> ...",
             "Discover, install, enable/disable or remove SKILL.md skill bundles",
@@ -295,6 +300,7 @@ impl CommandRunner for Core {
             "feedback" => self.cmd_feedback(ctx, command),
             "worktree" => self.cmd_worktree(ctx, command),
             "git" => self.cmd_git(ctx, command),
+            "update" => self.cmd_update(ctx, command),
             "skills" => self.cmd_skills(ctx, command),
             "plugin" => self.cmd_plugin(ctx, command),
             "session" => self.cmd_session(ctx, command),
@@ -2635,6 +2641,64 @@ impl Core {
             }
             other => CommandResponse::err(format!(
                 "unknown git action '{other}'. usage: git <status|diff|stage|unstage|commit> ... [--repo=path]"
+            )),
+        }
+    }
+
+    fn cmd_update(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        let sub = command.arg(0).unwrap_or("check");
+        let manifest = command.flag("manifest");
+        match sub {
+            "check" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                match crate::update::check(manifest) {
+                    Ok(result) => {
+                        let text = if result.update_available {
+                            format!(
+                                "update available: {} (current {}, channel {}){}",
+                                result.latest,
+                                result.current,
+                                result.channel,
+                                result
+                                    .notes
+                                    .as_deref()
+                                    .map(|notes| format!(" — {notes}"))
+                                    .unwrap_or_default()
+                            )
+                        } else {
+                            format!(
+                                "up to date: {} (latest {}, channel {})",
+                                result.current, result.latest, result.channel
+                            )
+                        };
+                        CommandResponse::ok_data(text, to_value(&result))
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "download" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let output = command.flag("output").unwrap_or("");
+                if output.trim().is_empty() {
+                    return missing_arg("update download --manifest=url --output=path");
+                }
+                match crate::update::download(manifest, output) {
+                    Ok(result) => CommandResponse::ok_data(
+                        format!(
+                            "downloaded update {} to {} ({} bytes, sha256 verified)",
+                            result.version, result.path, result.bytes
+                        ),
+                        to_value(&result),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            other => CommandResponse::err(format!(
+                "unknown update action '{other}'. usage: update <check|download> [--manifest=url] [--output=path]"
             )),
         }
     }

@@ -22,6 +22,7 @@ pub mod plugins;
 mod schedules;
 pub mod skills;
 mod tasks;
+pub mod update;
 pub mod worktrees;
 
 use serde_json::{Value, json};

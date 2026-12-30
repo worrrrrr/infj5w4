@@ -190,6 +190,18 @@ function startMockProvider(port) {
         });
         return;
       }
+      if (req.method === 'GET' && req.url === '/release.json') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            version: '9.9.9',
+            channel: 'stable',
+            notes: 'UI update available',
+            url: 'update-artifact.bin'
+          })
+        );
+        return;
+      }
       if (req.method === 'GET' && req.url === '/auto') {
         const html =
           '<!doctype html><html><head><title>Automation UI</title></head><body><h1 id="head">Automation UI page</h1><input id="name" /><button id="go" onclick="document.getElementById(\'out\').textContent = \'hello \' + document.getElementById(\'name\').value">Go</button><div id="out">idle</div><script>window.__loaded = true;</script></body></html>';
@@ -1500,6 +1512,26 @@ async function runUiTests(desktopUrl, mcpUrl) {
         shortcutInfo.text.includes('Ctrl/Cmd+K'),
       `rows=${shortcutInfo.rows}`
     );
+    const releaseUrl = `${new URL(mcpUrl).origin}/release.json`;
+    await fill('[aria-label="Update manifest URL"]', releaseUrl);
+    await sleep(100);
+    await click('[aria-label="Check for updates"]');
+    const updateUi = await waitFor(
+      `(() => {
+        const result = document.querySelector('.update-result');
+        const text = result?.innerText || '';
+        return text.includes('update available') && text.includes('9.9.9') && text.includes('stable')
+          ? text.replace(/\\s+/g, ' ').slice(0, 120)
+          : false;
+      })()`,
+      'update check result in Settings',
+      15000
+    );
+    check(
+      'headless UI: Settings page checks a release manifest and shows update availability',
+      Boolean(updateUi) && String(updateUi).includes('9.9.9'),
+      String(updateUi || '').slice(0, 90)
+    );
 
     // 5. Reading tab computes the combined 4-system reading.
     await clickByText('.rail', '[role="tab"]', 'Reading');
@@ -1596,6 +1628,38 @@ try {
   const providerPort = await freePort();
   const mockProvider = await startMockProvider(providerPort);
   providers.push(mockProvider);
+  // Async spawn: the mock provider lives in this process, so a blocking
+  // spawnSync would stall its event loop while the CLI fetches the manifest.
+  const updateCli = await new Promise((resolveRun) => {
+    const child = spawn(
+      desktopBin,
+      [
+        '--update-check',
+        '--manifest',
+        `http://127.0.0.1:${providerPort}/release.json`,
+        '--data-dir',
+        join(dataDir, 'update-check-data')
+      ],
+      {
+        cwd: root,
+        env: { ...process.env, WOR_STATIC_DIR: '', WOR_CONFIG: '', WOR_DATA_DIR: '' }
+      }
+    );
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => child.kill(), 15000);
+    child.stdout.on('data', (chunk) => (stdout += chunk));
+    child.stderr.on('data', (chunk) => (stderr += chunk));
+    child.on('close', (status) => {
+      clearTimeout(timer);
+      resolveRun({ status, stdout: stdout.trim(), stderr: stderr.trim() });
+    });
+  });
+  check(
+    'desktop --update-check checks the release manifest without a window',
+    updateCli.status === 0 && /update available: 9\.9\.9/.test(updateCli.stdout),
+    String(updateCli.stdout || updateCli.stderr || '').trim().slice(0, 110)
+  );
   writeFileSync(
     join(dataDir, 'config.json'),
     JSON.stringify({

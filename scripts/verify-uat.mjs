@@ -318,6 +318,12 @@ try {
   // Settings: save custom instructions.
   await clickByText('.rail', '[role="tab"]', 'Settings');
   await waitFor(`Boolean(document.querySelector('[aria-label="Custom instructions"]'))`, 'Settings tab');
+  // Wait for SettingsPanel.loadSettings() (settings get + config show) to finish
+  // before typing, otherwise the async load can overwrite the textarea.
+  await waitFor(
+    `Boolean(document.querySelector('[aria-label="AI base URL"]')?.value)`,
+    'Settings initial load to complete'
+  );
   await fill('[aria-label="Custom instructions"]', 'UAT_STYLE_THAI: answer in Thai, short style');
   await sleep(120);
   await click('[aria-label="Save custom instructions"]');

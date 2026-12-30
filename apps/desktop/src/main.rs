@@ -18,6 +18,8 @@ struct Options {
     check: bool,
     check_workspace: bool,
     serve_workspace: bool,
+    update_check: bool,
+    manifest: Option<String>,
     addr: String,
     egui: bool,
     json: bool,
@@ -47,6 +49,8 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
             "--check" => options.check = true,
             "--check-workspace" => options.check_workspace = true,
             "--serve-workspace" => options.serve_workspace = true,
+            "--update-check" => options.update_check = true,
+            "--manifest" => options.manifest = Some(take("--manifest")?),
             "--egui" => options.egui = true,
             "--json" => options.json = true,
             "-h" | "--help" => options.help = true,
@@ -60,6 +64,8 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
                     options.static_dir = Some(PathBuf::from(v));
                 } else if let Some(v) = other.strip_prefix("--addr=") {
                     options.addr = v.to_string();
+                } else if let Some(v) = other.strip_prefix("--manifest=") {
+                    options.manifest = Some(v.to_string());
                 } else {
                     return Err(format!("unknown argument '{other}' (try --help)"));
                 }
@@ -84,6 +90,8 @@ OPTIONS:
     --check             Run a headless core/agent check (no window) and exit
     --check-workspace   Headless check of the desktop workspace shell (server + UI) and exit
     --serve-workspace   Run the embedded workspace server without a window (headless UI tests)
+    --update-check      Check the release manifest for a newer version (no window) and exit
+    --manifest <url>    Release manifest JSON for --update-check (env: WOR_UPDATE_MANIFEST_URL)
     --addr <host:port>  Bind address for --serve-workspace (default 127.0.0.1:0 = ephemeral)
     --egui              Use the legacy egui interface instead of the workspace window
     --json              With --check/--check-workspace, print JSON
@@ -119,6 +127,36 @@ fn run() -> Result<i32, String> {
     core.initialize().map_err(|e| e.to_string())?;
     for warning in core.startup_warnings() {
         eprintln!("warning: {warning}");
+    }
+
+    if options.update_check {
+        let line = match options
+            .manifest
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(url) => format!("update check --manifest={url}"),
+            None => "update check".to_string(),
+        };
+        let ctx = wor_command::CommandContext::local();
+        let response = core.execute_line(&ctx, &line);
+        if options.json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": response.ok,
+                    "output": response.output,
+                    "data": response.data,
+                    "version": VERSION,
+                }))
+                .unwrap_or_else(|_| response.output.clone())
+            );
+        } else {
+            println!("{}", response.output);
+        }
+        core.shutdown().map_err(|e| e.to_string())?;
+        return Ok(if response.ok { 0 } else { 1 });
     }
 
     if options.check {

@@ -10,7 +10,7 @@ Source: `docs/FEATURES.md`, which lists features observed in the reference apps 
 
 - Score = `(Done + 0.5 × Partial) / Total tracked rows × 100`
 - A row is only `Done` when it has an implementation pointer **and** a verification entry (Rust test, checker step, or headless UI check).
-- Baseline (2026-12-30): **93.9%** = 31 Done / 0 Partial / 2 Not yet of the expanded 33-row inventory. Row #33 Git source control panel (status/diff/stage/commit + Git tab UI) is now Done; remaining gaps are #31 packaging/installer + update check and #32 advanced multi-agent orchestration (parallel teams / reviewer synthesis).
+- Baseline (2026-12-30): **97.0%** = 32 Done / 0 Partial / 1 Not yet of the expanded 33-row inventory. Row #31 packaging/installer + update check (`scripts/package-desktop.mjs`, `update check/download`, `wor-desktop --update-check`, Settings Updates card) is now Done; the only remaining gap is #32 advanced multi-agent orchestration (parallel teams / reviewer synthesis).
 - Limitation: the denominator is our *tracked* inventory, not every one of DeepSeek's ~75 UI packages or OpenCode's full surface. New reference features must be added to the table before claiming coverage. This metric says "closes the tracked gap", not "identical to the reference app".
 
 ## 2. Verification depth (does it actually work)
@@ -19,9 +19,9 @@ Source: headless checkers that start real processes and drive real UI, no manual
 
 | Check | What it proves | Baseline |
 |---|---|---|
-| `cargo test --workspace` | Rust unit/integration tests against the real core/backends | 184 passed / 0 failed |
-| `node scripts/verify-workspace.mjs` | real `wor-server` + mock OpenAI/MCP providers: HTTP/API, commands, backends, persistence, subagents/teams/worktrees/skills/plugins, git status/diff/stage/commit, MCP connectors + OAuth, session import/export, settings, vision images, image generation, PDF/DOCX preview, headless browser automation, permissions, approvals, schedules, browser/files, feedback, usage; prints timing summary | 156 checks; timing summary printed per run |
-| `node scripts/verify-desktop.mjs` | `wor-desktop --check*` + windowless `--serve-workspace` driven by headless Edge/Chrome CDP (chat, plan review, usage/feedback/read-aloud, vision image, Docs PDF/DOCX preview, MCP OAuth login/logout, permissions, approvals, subagents/teams, worktrees, plugins/skills, MCP, session import, settings, automations, files, docs, browser + automation, images, git, reading) | 47 checks |
+| `cargo test --workspace` | Rust unit/integration tests against the real core/backends | 187 passed / 0 failed |
+| `node scripts/verify-workspace.mjs` | real `wor-server` + mock OpenAI/MCP providers: HTTP/API, commands, backends, persistence, subagents/teams/worktrees/skills/plugins, git status/diff/stage/commit, update check/verified download, desktop packaging bundle+zip, MCP connectors + OAuth, session import/export, settings, vision images, image generation, PDF/DOCX preview, headless browser automation, permissions, approvals, schedules, browser/files, feedback, usage; prints timing summary | 162 checks; timing summary printed per run |
+| `node scripts/verify-desktop.mjs` | `wor-desktop --check*` + `--update-check` + windowless `--serve-workspace` driven by headless Edge/Chrome CDP (chat, plan review, usage/feedback/read-aloud, vision image, Docs PDF/DOCX preview, MCP OAuth login/logout, permissions, approvals, subagents/teams, worktrees, plugins/skills, MCP, session import, settings + update check, automations, files, docs, browser + automation, images, git, reading) | 49 checks |
 | `node scripts/verify-uat.mjs` | headless desktop user journey: save custom instructions → Chat reply reflects them + usage footer → like → attach file → read-aloud → Reading | 8 steps (writes `docs/UAT.md`) |
 | `node scripts/verify-live.mjs --write` | real provider keys from env: `models` + `chat` latency/tokens | Groq PASS: models 11 in 364 ms, chat 544 ms, 151/63/214 tokens, reply `4`; Gemini SKIP (chat endpoint unreachable from this environment; writes `docs/LIVE-CHECK.md`) |
 

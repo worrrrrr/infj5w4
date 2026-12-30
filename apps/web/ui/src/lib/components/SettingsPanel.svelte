@@ -22,6 +22,42 @@
 	let aiError = $state<string | null>(null);
 	let aiNotice = $state<string | null>(null);
 
+	let updateManifest = $state('');
+	let updateBusy = $state(false);
+	let updateError = $state<string | null>(null);
+	let updateResult = $state<{
+		current: string;
+		latest: string;
+		channel: string;
+		update_available: boolean;
+		up_to_date: boolean;
+		notes?: string | null;
+		manifest_url: string;
+	} | null>(null);
+
+	async function checkUpdates(): Promise<void> {
+		if (updateBusy) return;
+		updateBusy = true;
+		updateError = null;
+		try {
+			const manifest = updateManifest.trim();
+			const response = await executeCommand(
+				manifest ? `update check --manifest=${quoteArg(manifest)}` : 'update check'
+			);
+			if (!response.ok || !response.data || typeof response.data !== 'object') {
+				updateError = response.output || 'ตรวจสอบอัปเดตไม่สำเร็จ';
+				updateResult = null;
+				return;
+			}
+			updateResult = response.data as typeof updateResult;
+		} catch (err) {
+			updateError = errorText(err);
+			updateResult = null;
+		} finally {
+			updateBusy = false;
+		}
+	}
+
 	async function loadSettings(): Promise<void> {
 		try {
 			const response = await executeCommand('settings get');
@@ -223,6 +259,48 @@
 			{#if aiError}<span class="files-error small" role="alert">{aiError}</span>{/if}
 			{#if aiNotice}<span class="muted small">{aiNotice}</span>{/if}
 		</div>
+	</div>
+
+	<div class="card">
+		<h2>Updates</h2>
+		<p class="muted small">
+			ตรวจ release manifest (JSON ที่มี <code>version</code>, <code>channel</code>, <code>notes</code>, <code>url</code>,
+			<code>sha256</code>) เทียบกับเวอร์ชันปัจจุบัน — เว้นว่างเพื่อใช้ env <code>WOR_UPDATE_MANIFEST_URL</code>
+		</p>
+		<div class="row" style="margin-top: 8px">
+			<input
+				type="text"
+				class="mono settings-manifest"
+				bind:value={updateManifest}
+				aria-label="Update manifest URL"
+				placeholder="https://releases.example.com/update.json"
+			/>
+			<button
+				type="button"
+				class="primary"
+				disabled={updateBusy}
+				aria-label="Check for updates"
+				onclick={() => void checkUpdates()}
+			>
+				{updateBusy ? 'Checking…' : 'ตรวจสอบอัปเดต'}
+			</button>
+		</div>
+		{#if updateError}
+			<p class="files-error small" role="alert" style="margin-top: 6px">{updateError}</p>
+		{/if}
+		{#if updateResult}
+			<div class="update-result" style="margin-top: 8px">
+				<span class="badge {updateResult.update_available ? 'badge-warn' : 'badge-good'}">
+					{updateResult.update_available ? 'update available' : 'up to date'}
+				</span>
+				<span class="mono" style="margin-left: 6px">
+					current {updateResult.current} · latest {updateResult.latest} · {updateResult.channel}
+				</span>
+				{#if updateResult.notes}
+					<span class="muted small" style="display: block; margin-top: 4px">{updateResult.notes}</span>
+				{/if}
+			</div>
+		{/if}
 	</div>
 
 	<div class="card">
