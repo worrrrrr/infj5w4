@@ -310,7 +310,21 @@ node scripts/verify-desktop.mjs
 # ALL 35 DESKTOP HEADLESS CHECKS PASSED (no window opened)
 ```
 
-See `docs/FEATURES.md` for the reference-app reverse-engineering notes and feature checklist, `docs/METRICS.md` for how progress is measured, and `docs/SCORECARD.md` for the current scoreboard (`node scripts/scoreboard.mjs --full --write`).
+Headless desktop UAT journey (same windowless `--serve-workspace` + headless Edge CDP; Settings custom instructions → Chat reply → usage footer → like → file attachment → read-aloud → Reading):
+
+```sh
+node scripts/verify-uat.mjs --write
+# ALL 8 UAT STEPS PASSED (desktop headless, no window opened)
+```
+
+Live provider check (uses real `GROQ_API_KEY` / `GEMINI_API_KEY` from the environment, measures latency + token usage, writes `docs/LIVE-CHECK.md`; keys are never stored or printed):
+
+```sh
+node scripts/verify-live.mjs --write
+# PASS live groq: models=11 (364 ms), chat ok (544 ms), tokens=151 in/63 out/214 total — "4"
+```
+
+See `docs/FEATURES.md` for the reference-app reverse-engineering notes and feature checklist, `docs/METRICS.md` for how progress is measured, `docs/LIVE-CHECK.md` for the latest live-provider latency/token results, `docs/UAT.md` for the latest headless desktop journey, and `docs/SCORECARD.md` for the current scoreboard (`node scripts/scoreboard.mjs --full --write`).
 
 Web UI checks:
 

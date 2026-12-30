@@ -90,6 +90,8 @@ const workspace = run(process.execPath, ['scripts/verify-workspace.mjs']);
 const workspacePassed = parsePassCount(workspace.stdout, /ALL (\d+) CHECKS PASSED/);
 const desktop = run(process.execPath, ['scripts/verify-desktop.mjs']);
 const desktopPassed = parsePassCount(desktop.stdout, /ALL (\d+) DESKTOP HEADLESS CHECKS PASSED/);
+const uat = run(process.execPath, ['scripts/verify-uat.mjs']);
+const uatPassed = parsePassCount(uat.stdout, /ALL (\d+) UAT STEPS PASSED/);
 
 const gates = {};
 if (full) {
@@ -135,6 +137,8 @@ const report = {
     workspace_ok: workspace.status === 0 && workspacePassed !== null,
     desktop_headless_checks_passed: desktopPassed,
     desktop_ok: desktop.status === 0 && desktopPassed !== null,
+    uat_steps_passed: uatPassed,
+    uat_ok: uat.status === 0 && uatPassed !== null,
     ui_components: componentCount
   },
   gates
@@ -153,6 +157,7 @@ function render(report) {
   lines.push('2) Headless verification depth');
   lines.push(`   workspace checks: ${report.verification.workspace_checks_passed ?? 'FAILED'} (${report.verification.workspace_ok ? 'pass' : 'fail'})`);
   lines.push(`   desktop headless UI checks: ${report.verification.desktop_headless_checks_passed ?? 'FAILED'} (${report.verification.desktop_ok ? 'pass' : 'fail'})`);
+  lines.push(`   UAT journey steps: ${report.verification.uat_steps_passed ?? 'FAILED'} (${report.verification.uat_ok ? 'pass' : 'fail'})`);
   lines.push(`   UI components: ${report.verification.ui_components}`);
   if (Object.keys(report.gates).length > 0) {
     lines.push('');
@@ -186,4 +191,7 @@ if (asJson) {
     writeFileSync(resolve(root, 'docs/SCORECARD.md'), doc, 'utf8');
   }
 }
-process.exitCode = report.verification.workspace_ok && report.verification.desktop_ok ? 0 : 1;
+process.exitCode =
+  report.verification.workspace_ok && report.verification.desktop_ok && report.verification.uat_ok
+    ? 0
+    : 1;

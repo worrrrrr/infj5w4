@@ -177,18 +177,24 @@ async function main() {
   server.stderr.on('data', (d) => (serverLog += d));
 
   const steps = [];
+  const timings = [];
+  let lastCommandMs = 0;
   const check = (name, ok, detail = '') => {
     steps.push({ name, ok, detail });
-    console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
+    timings.push({ name, ms: lastCommandMs });
+    lastCommandMs = 0;
+    console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` - ${detail}` : ''}`);
     if (!ok) throw new Error(`step failed: ${name} ${detail}`);
   };
   const command = async (input) => {
+    const started = performance.now();
     const response = await fetch(`${base}/api/commands`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ input })
     });
     const body = await response.json();
+    lastCommandMs = Math.round(performance.now() - started);
     return { status: response.status, ...body };
   };
 
@@ -1215,6 +1221,14 @@ async function main() {
       mcpRemoved.output
     );
 
+    const totalMs = timings.reduce((sum, item) => sum + item.ms, 0);
+    const slowest = [...timings]
+      .filter((item) => item.ms > 0)
+      .sort((a, b) => b.ms - a.ms)
+      .slice(0, 3)
+      .map((item) => `${item.name} ${item.ms}ms`)
+      .join(', ');
+    console.log(`TIMING total=${totalMs}ms slowest: ${slowest}`);
     console.log(`\nALL ${steps.length} CHECKS PASSED`);
   } catch (err) {
     console.error('\nVERIFY FAILED:', err.message);
