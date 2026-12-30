@@ -130,6 +130,11 @@ fn builtin_specs() -> Vec<CommandSpec> {
             "Manage persisted prompt templates / custom slash commands and render {args} placeholders",
         ),
         CommandSpec::new(
+            "usage",
+            "usage [summary] [--session=id]",
+            "Aggregate token usage and estimated cost across sessions (requests, models, daily)",
+        ),
+        CommandSpec::new(
             "session",
             "session <export|import> ...",
             "Export a session as JSON or import a session JSON (with --session and --replace)",
@@ -309,6 +314,7 @@ impl CommandRunner for Core {
             "skills" => self.cmd_skills(ctx, command),
             "plugin" => self.cmd_plugin(ctx, command),
             "prompt" => self.cmd_prompt(ctx, command),
+            "usage" => self.cmd_usage(ctx, command),
             "session" => self.cmd_session(ctx, command),
             "settings" => self.cmd_settings(ctx, command),
             "mcp" => self.cmd_mcp(ctx, command),
@@ -2059,6 +2065,59 @@ impl Core {
             other => CommandResponse::err(format!(
                 "unknown plugin action '{other}'. usage: plugin <list|show|search|enable|disable|install|remove> ..."
             )),
+        }
+    }
+
+    fn cmd_usage(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        let sub = command.arg(0).unwrap_or("summary");
+        if sub != "summary" {
+            return CommandResponse::err(format!(
+                "unknown usage action '{sub}'. usage: usage [summary] [--session=id]"
+            ));
+        }
+        if let Err(resp) = require(&ctx.principal, Permission::Read) {
+            return resp;
+        }
+        let session = command.flag("session");
+        match self.usage_summary(session) {
+            Ok(summary) => {
+                let scope = summary
+                    .scope
+                    .as_deref()
+                    .map(|value| format!(" (session {value})"))
+                    .unwrap_or_default();
+                let mut text = format!(
+                    "usage summary{scope}: {} request(s), {}/{} = {} tokens, avg {:.1}, estimated ${:.6}",
+                    summary.requests,
+                    summary.prompt_tokens,
+                    summary.completion_tokens,
+                    summary.total_tokens,
+                    summary.average_tokens_per_request,
+                    summary.estimated_cost_usd
+                );
+                for item in &summary.sessions {
+                    text.push_str(&format!(
+                        "\nsession {}: {} req, {} tokens, ${:.6}",
+                        item.session,
+                        item.totals.requests,
+                        item.totals.total_tokens,
+                        item.estimated_cost_usd
+                    ));
+                }
+                for item in &summary.models {
+                    text.push_str(&format!(
+                        "\nmodel {}: {} req, {}/{} = {} tokens, ${:.6}",
+                        item.model,
+                        item.totals.requests,
+                        item.totals.prompt_tokens,
+                        item.totals.completion_tokens,
+                        item.totals.total_tokens,
+                        item.estimated_cost_usd
+                    ));
+                }
+                CommandResponse::ok_data(text, to_value(&summary))
+            }
+            Err(err) => CommandResponse::err(format!("error: {err}")),
         }
     }
 

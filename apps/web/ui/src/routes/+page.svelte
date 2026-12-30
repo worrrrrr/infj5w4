@@ -63,6 +63,7 @@
 	import OverviewPanel from '#lib/components/OverviewPanel.svelte';
 	import PluginsPanel from '#lib/components/PluginsPanel.svelte';
 	import ReadingPanel from '#lib/components/ReadingPanel.svelte';
+	import UsagePanel from '#lib/components/UsagePanel.svelte';
 	import SessionsPanel from '#lib/components/SessionsPanel.svelte';
 	import SettingsPanel from '#lib/components/SettingsPanel.svelte';
 	import SubagentsPanel from '#lib/components/SubagentsPanel.svelte';
@@ -992,6 +993,9 @@
 			onrecheck={() => void refreshHealth().then(() => (notice = 'Health re-checked.'))}
 			onusecommand={useCommand}
 		/>
+	</TabsPanel>
+	<TabsPanel value="usage">
+		<UsagePanel onrefresh={() => refreshAll(true)} />
 	</TabsPanel>
 	<TabsPanel value="settings">
 		<SettingsPanel status={status} onrefresh={() => refreshAll(true)} />

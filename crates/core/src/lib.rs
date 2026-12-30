@@ -25,6 +25,7 @@ mod schedules;
 pub mod skills;
 mod tasks;
 pub mod update;
+pub mod usage;
 pub mod worktrees;
 
 use serde_json::{Value, json};
@@ -1261,6 +1262,11 @@ impl Core {
     pub fn plugins(&self, root: Option<&str>) -> Vec<plugins::PluginInfo> {
         let state = lock_mutex(&self.inner.plugins_state).clone();
         plugins::discover(&self.inner.data_dir, root, &state)
+    }
+
+    /// Aggregate token usage and estimated cost across sessions (or one session).
+    pub fn usage_summary(&self, session: Option<&str>) -> Result<usage::UsageSummary, String> {
+        usage::summarize(self, session)
     }
 
     /// Persisted prompt templates sorted by name.

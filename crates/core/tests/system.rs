@@ -3348,3 +3348,198 @@ fn prompt_templates_crud_render_and_persist() {
     );
     reopened.shutdown().unwrap();
 }
+
+#[test]
+fn usage_summary_aggregates_sessions_models_costs_and_scope() {
+    use wor_context::MessageRole;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+
+    let append = |session: &str, role: MessageRole, content: &str, metadata: Option<Value>| {
+        core.context()
+            .append_with_metadata(session, role, content, metadata)
+            .unwrap();
+    };
+    append("web", MessageRole::User, "hello", None);
+    append(
+        "web",
+        MessageRole::Assistant,
+        "first",
+        Some(json!({
+            "agent": true,
+            "model": "gpt-4o-mini",
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 500, "total_tokens": 1500}
+        })),
+    );
+    append(
+        "web",
+        MessageRole::Assistant,
+        "second",
+        Some(json!({
+            "model": "gpt-4o-mini",
+            "usage": {"prompt_tokens": 200, "completion_tokens": 100, "total_tokens": 300}
+        })),
+    );
+    append(
+        "web",
+        MessageRole::Assistant,
+        "third",
+        Some(json!({
+            "model": "llama-3",
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+        })),
+    );
+    append(
+        "web",
+        MessageRole::System,
+        "no usage",
+        Some(
+            json!({"model": "gpt-4o-mini", "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}),
+        ),
+    );
+    append(
+        "work",
+        MessageRole::Assistant,
+        "deepseek reply",
+        Some(json!({
+            "model": "deepseek-chat",
+            "usage": {"prompt_tokens": 400, "completion_tokens": 600, "total_tokens": 1000}
+        })),
+    );
+    append("empty", MessageRole::User, "just a user message", None);
+
+    let summary = core.execute_line(&ctx, "usage summary");
+    assert!(summary.ok, "{}", summary.output);
+    assert_eq!(summary.data["requests"], 4);
+    assert_eq!(summary.data["prompt_tokens"], 1610);
+    assert_eq!(summary.data["completion_tokens"], 1205);
+    assert_eq!(summary.data["total_tokens"], 2815);
+    assert_eq!(summary.data["currency"], "USD");
+    assert!(
+        (summary.data["estimated_cost_usd"].as_f64().unwrap() - 0.001308).abs() < 1e-9,
+        "{}",
+        summary.data["estimated_cost_usd"]
+    );
+    assert!((summary.data["average_tokens_per_request"].as_f64().unwrap() - 703.75).abs() < 1e-9);
+    let sessions = summary.data["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0]["session"], "web");
+    assert_eq!(sessions[0]["requests"], 3);
+    assert_eq!(sessions[0]["prompt_tokens"], 1210);
+    assert_eq!(sessions[0]["completion_tokens"], 605);
+    assert_eq!(sessions[0]["total_tokens"], 1815);
+    assert!((sessions[0]["estimated_cost_usd"].as_f64().unwrap() - 0.00054).abs() < 1e-9);
+    assert_eq!(sessions[1]["session"], "work");
+    assert_eq!(sessions[1]["total_tokens"], 1000);
+    assert!((sessions[1]["estimated_cost_usd"].as_f64().unwrap() - 0.000768).abs() < 1e-9);
+    assert!(sessions[0]["last_used_ms"].as_i64().unwrap() > 0);
+
+    let models = summary.data["models"].as_array().unwrap();
+    assert_eq!(models.len(), 3);
+    let gpt = models
+        .iter()
+        .find(|item| item["model"] == "gpt-4o-mini")
+        .unwrap();
+    assert_eq!(gpt["requests"], 2);
+    assert_eq!(gpt["prompt_tokens"], 1200);
+    assert_eq!(gpt["completion_tokens"], 600);
+    assert_eq!(gpt["total_tokens"], 1800);
+    assert_eq!(gpt["priced"], true);
+    assert_eq!(gpt["prompt_usd_per_million"], 0.15);
+    assert_eq!(gpt["completion_usd_per_million"], 0.60);
+    assert!((gpt["estimated_cost_usd"].as_f64().unwrap() - 0.00054).abs() < 1e-9);
+    let llama = models
+        .iter()
+        .find(|item| item["model"] == "llama-3")
+        .unwrap();
+    assert_eq!(llama["total_tokens"], 15);
+    assert_eq!(llama["priced"], false);
+    assert_eq!(llama["estimated_cost_usd"], 0.0);
+    let deepseek = models
+        .iter()
+        .find(|item| item["model"] == "deepseek-chat")
+        .unwrap();
+    assert_eq!(deepseek["total_tokens"], 1000);
+    assert!((deepseek["estimated_cost_usd"].as_f64().unwrap() - 0.000768).abs() < 1e-9);
+    let daily = summary.data["daily"].as_array().unwrap();
+    assert_eq!(daily.len(), 1);
+    assert_eq!(daily[0]["date"].as_str().unwrap().len(), 10);
+    assert_eq!(daily[0]["requests"], 4);
+    assert_eq!(daily[0]["total_tokens"], 2815);
+    assert!(
+        summary
+            .output
+            .starts_with("usage summary: 4 request(s), 1610/1205 = 2815 tokens"),
+        "{}",
+        summary.output
+    );
+    assert!(
+        summary.output.contains("estimated $0.001308"),
+        "{}",
+        summary.output
+    );
+    assert!(
+        summary.output.contains("session web: 3 req, 1815 tokens"),
+        "{}",
+        summary.output
+    );
+    assert!(
+        summary
+            .output
+            .contains("model deepseek-chat: 1 req, 400/600 = 1000 tokens"),
+        "{}",
+        summary.output
+    );
+
+    let work = core.execute_line(&ctx, "usage summary --session=work");
+    assert!(work.ok, "{}", work.output);
+    assert_eq!(work.data["scope"], "work");
+    assert_eq!(work.data["requests"], 1);
+    assert_eq!(work.data["prompt_tokens"], 400);
+    assert_eq!(work.data["completion_tokens"], 600);
+    assert_eq!(work.data["total_tokens"], 1000);
+    assert!((work.data["estimated_cost_usd"].as_f64().unwrap() - 0.000768).abs() < 1e-9);
+    assert_eq!(work.data["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(work.data["sessions"][0]["session"], "work");
+    assert_eq!(work.data["models"].as_array().unwrap().len(), 1);
+    assert_eq!(work.data["models"][0]["model"], "deepseek-chat");
+    assert!(
+        work.output
+            .starts_with("usage summary (session work): 1 request(s)"),
+        "{}",
+        work.output
+    );
+
+    let web = core.execute_line(&ctx, "usage --session=web");
+    assert!(web.ok, "{}", web.output);
+    assert_eq!(web.data["requests"], 3);
+    assert_eq!(web.data["total_tokens"], 1815);
+
+    let empty = core.execute_line(&ctx, "usage summary --session=empty");
+    assert!(empty.ok, "{}", empty.output);
+    assert_eq!(empty.data["requests"], 0);
+    assert_eq!(empty.data["total_tokens"], 0);
+    assert_eq!(empty.data["average_tokens_per_request"], 0.0);
+    assert_eq!(empty.data["sessions"].as_array().unwrap().len(), 0);
+    assert_eq!(empty.data["models"].as_array().unwrap().len(), 0);
+    assert_eq!(empty.data["daily"].as_array().unwrap().len(), 0);
+
+    let missing = core.execute_line(&ctx, "usage summary --session=nope");
+    assert!(!missing.ok);
+    assert!(
+        missing.output.contains("session 'nope' not found"),
+        "{}",
+        missing.output
+    );
+    let unknown = core.execute_line(&ctx, "usage fly");
+    assert!(!unknown.ok);
+    assert!(
+        unknown.output.contains("unknown usage action"),
+        "{}",
+        unknown.output
+    );
+    core.shutdown().unwrap();
+}

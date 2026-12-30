@@ -1925,6 +1925,44 @@ async function runUiTests(desktopUrl, mcpUrl) {
       String(readingHeadline)
     );
 
+    // 6. Usage tab: token usage & cost analytics dashboard.
+    await clickByText('.rail', '[role="tab"]', 'Usage');
+    const usageUi = await waitFor(
+      `(() => {
+        const el = document.querySelector('.usage-summary');
+        if (!el) return false;
+        const requests = Number(el.getAttribute('data-requests'));
+        const total = Number(el.getAttribute('data-total-tokens'));
+        const sessions = Number(el.getAttribute('data-sessions'));
+        const models = Number(el.getAttribute('data-models'));
+        const sessionRows = document.querySelectorAll('.usage-session-row').length;
+        const modelRows = document.querySelectorAll('.usage-model-row').length;
+        const dailyRows = document.querySelectorAll('.usage-daily-row').length;
+        const hasUiModel = Array.from(document.querySelectorAll('.usage-model-name')).some(
+          (node) => node.textContent === 'ui-verify-model'
+        );
+        const cost = document.querySelector('.usage-cost')?.textContent || '';
+        return requests > 0 &&
+          total >= 17 &&
+          sessions >= 1 &&
+          models >= 1 &&
+          sessionRows >= 1 &&
+          modelRows >= 1 &&
+          dailyRows >= 1 &&
+          hasUiModel &&
+          cost.startsWith('$')
+          ? { requests, total, sessions, models, cost }
+          : false;
+      })()`,
+      'usage dashboard summary',
+      15000
+    );
+    check(
+      'headless UI: Usage tab aggregates token usage, models, daily usage and estimated cost',
+      Boolean(usageUi && usageUi.total > 0 && usageUi.cost.startsWith('$')),
+      `requests=${usageUi?.requests} total=${usageUi?.total} sessions=${usageUi?.sessions} cost=${usageUi?.cost}`
+    );
+
     await sleep(300);
     const errors = cdp.pageErrors.slice();
     check('headless UI: no uncaught page exceptions or console errors', errors.length === 0, errors.slice(0, 2).join(' | '));

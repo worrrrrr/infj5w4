@@ -2109,6 +2109,59 @@ async function main() {
       oauthAfterLogout.output.slice(0, 100)
     );
 
+    // Token usage & cost analytics aggregated from message metadata.
+    const usageSummary = await command('usage summary');
+    const usageSessions = usageSummary.data?.sessions ?? [];
+    const usageModels = usageSummary.data?.models ?? [];
+    const usageDaily = usageSummary.data?.daily ?? [];
+    const usageRequests = usageSummary.data?.requests ?? 0;
+    check(
+      'usage summary aggregates mock chat usage across sessions, models and daily buckets',
+      usageSummary.ok &&
+        usageRequests >= 3 &&
+        usageSummary.data?.prompt_tokens === usageRequests * 12 &&
+        usageSummary.data?.completion_tokens === usageRequests * 5 &&
+        usageSummary.data?.total_tokens === usageRequests * 17 &&
+        usageSessions.reduce((sum, item) => sum + item.requests, 0) === usageRequests &&
+        usageSessions.reduce((sum, item) => sum + item.total_tokens, 0) === usageSummary.data?.total_tokens &&
+        usageModels.reduce((sum, item) => sum + item.total_tokens, 0) === usageSummary.data?.total_tokens &&
+        usageModels.some((item) => item.model === 'verify-model' && typeof item.priced === 'boolean') &&
+        usageDaily.reduce((sum, item) => sum + item.total_tokens, 0) === usageSummary.data?.total_tokens &&
+        usageDaily.every((item) => /^\d{4}-\d{2}-\d{2}$/.test(item.date)) &&
+        typeof usageSummary.data?.estimated_cost_usd === 'number' &&
+        usageSummary.output.startsWith(`usage summary: ${usageRequests} request(s)`),
+      `requests=${usageRequests} total=${usageSummary.data?.total_tokens} sessions=${usageSessions.length} models=${usageModels.length}`
+    );
+    const usageVision = await command('usage summary --session=verify-vision');
+    check(
+      'usage summary --session scopes totals to one session',
+      usageVision.ok &&
+        usageVision.data?.scope === 'verify-vision' &&
+        usageVision.data?.requests === 2 &&
+        usageVision.data?.prompt_tokens === 24 &&
+        usageVision.data?.completion_tokens === 10 &&
+        usageVision.data?.total_tokens === 34 &&
+        usageVision.data?.sessions?.length === 1 &&
+        usageVision.data?.sessions?.[0]?.session === 'verify-vision' &&
+        usageVision.data?.models?.length === 1 &&
+        usageVision.data?.models?.[0]?.model === 'verify-model' &&
+        usageVision.output.startsWith('usage summary (session verify-vision): 2 request(s)'),
+      `requests=${usageVision.data?.requests} total=${usageVision.data?.total_tokens}`
+    );
+    const usageMissing = await command('usage summary --session=nope');
+    const usageUnknown = await command('usage fly');
+    const usageDefault = await command('usage');
+    check(
+      'usage rejects unknown sessions/actions and defaults to summary',
+      !usageMissing.ok &&
+        /session 'nope' not found/.test(usageMissing.output) &&
+        !usageUnknown.ok &&
+        /unknown usage action/.test(usageUnknown.output) &&
+        usageDefault.ok &&
+        usageDefault.data?.requests === usageRequests,
+      usageMissing.output.slice(0, 80)
+    );
+
     // Prompt template library / custom slash commands.
     const promptEmpty = await command('prompt list');
     const promptSetReview = await command(
