@@ -141,6 +141,20 @@ export type ApprovalItem = {
 	result_output?: string | null;
 };
 
+export type SubagentRecord = {
+	id: string;
+	session: string;
+	parent_session: string;
+	goal: string;
+	status: 'completed' | 'failed';
+	ok: boolean;
+	summary: string;
+	steps: number;
+	created_at_ms: number;
+	finished_at_ms: number;
+	error?: string | null;
+};
+
 export type ScheduleItem = {
 	name: string;
 	command: string;

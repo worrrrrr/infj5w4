@@ -81,6 +81,118 @@ impl AgentCommands {
         }
     }
 
+    fn subagent(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        let sub = command.arg(0).unwrap_or("list");
+        match sub {
+            "spawn" => {
+                if !ctx.principal.can(Permission::Execute) {
+                    return CommandResponse::err(format!(
+                        "permission denied: 'subagent' requires the 'execute' permission (principal '{}' has role '{}')",
+                        ctx.principal.name, ctx.principal.role
+                    ));
+                }
+                let goal = command.args[1..].join(" ");
+                if goal.trim().is_empty() {
+                    return CommandResponse::err(
+                        "missing goal. usage: subagent spawn <goal> [--session=parent]",
+                    );
+                }
+                let parent = command
+                    .flag("session")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(DEFAULT_SESSION);
+                match self.runtime.run_subagent(&goal, parent) {
+                    Ok(record) => {
+                        let data = to_value(&record);
+                        if record.ok {
+                            CommandResponse::ok_data(
+                                format!(
+                                    "subagent {} (session {}) completed: {}",
+                                    record.id, record.session, record.summary
+                                ),
+                                data,
+                            )
+                        } else {
+                            CommandResponse::err_data(
+                                format!(
+                                    "subagent {} (session {}) failed: {}",
+                                    record.id, record.session, record.summary
+                                ),
+                                data,
+                            )
+                        }
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "list" => {
+                if !ctx.principal.can(Permission::Read) {
+                    return CommandResponse::err(format!(
+                        "permission denied: 'subagent' requires the 'read' permission (principal '{}' has role '{}')",
+                        ctx.principal.name, ctx.principal.role
+                    ));
+                }
+                match self.runtime.list_subagents() {
+                    Ok(list) => {
+                        let text = if list.is_empty() {
+                            "no subagents".to_string()
+                        } else {
+                            let mut text = format!(
+                                "{:<14} {:<10} {:<16} {:<6} {}",
+                                "ID", "STATUS", "PARENT", "STEPS", "GOAL"
+                            );
+                            for item in &list {
+                                text.push_str(&format!(
+                                    "\n{:<14} {:<10} {:<16} {:<6} {}",
+                                    item.id,
+                                    item.status,
+                                    item.parent_session,
+                                    item.steps,
+                                    item.goal
+                                ));
+                            }
+                            text
+                        };
+                        CommandResponse::ok_data(text, to_value(&list))
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "show" => {
+                if !ctx.principal.can(Permission::Read) {
+                    return CommandResponse::err(format!(
+                        "permission denied: 'subagent' requires the 'read' permission (principal '{}' has role '{}')",
+                        ctx.principal.name, ctx.principal.role
+                    ));
+                }
+                let Some(id) = command.arg(1) else {
+                    return CommandResponse::err("missing id. usage: subagent show <id>");
+                };
+                match self.runtime.list_subagents() {
+                    Ok(list) => match list.into_iter().find(|item| item.id == id) {
+                        Some(record) => CommandResponse::ok_data(
+                            format!(
+                                "subagent {} ({}) session {} parent {}\n{}",
+                                record.id,
+                                record.status,
+                                record.session,
+                                record.parent_session,
+                                record.summary
+                            ),
+                            to_value(&record),
+                        ),
+                        None => CommandResponse::err(format!("subagent '{id}' not found")),
+                    },
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            other => CommandResponse::err(format!(
+                "unknown subagent action '{other}'. usage: subagent <spawn|list|show> ..."
+            )),
+        }
+    }
+
     fn models(&self, ctx: &CommandContext, _command: &Command) -> CommandResponse {
         if !ctx.principal.can(Permission::Read) {
             return CommandResponse::err(format!(
@@ -256,6 +368,11 @@ impl CommandExtension for AgentCommands {
                 "models",
                 "List models available from the configured AI provider",
             ),
+            CommandSpec::new(
+                "subagent",
+                "subagent <spawn|list|show> ...",
+                "Run a goal in an isolated child session (subagent) and inspect results",
+            ),
         ]
     }
 
@@ -267,6 +384,7 @@ impl CommandExtension for AgentCommands {
             "reject" => Some(self.reject(ctx, command)),
             "chat" => Some(self.chat(ctx, command)),
             "models" => Some(self.models(ctx, command)),
+            "subagent" => Some(self.subagent(ctx, command)),
             _ => None,
         }
     }

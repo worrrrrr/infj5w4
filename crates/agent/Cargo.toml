@@ -15,6 +15,7 @@ wor-event.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
 ureq = { version = "2", features = ["json"] }
 
 [dev-dependencies]

@@ -113,8 +113,89 @@ impl AgentRuntime {
         })
     }
 
-    fn core(&self) -> Result<Arc<Core>, AgentError> {
+    pub(crate) fn core(&self) -> Result<Arc<Core>, AgentError> {
         self.core.upgrade().ok_or(AgentError::CoreUnavailable)
+    }
+
+    /// Run `goal` as a subagent in its own child session (`sub-...`),
+    /// inheriting the parent session's permission preset and approval mode.
+    /// The record is persisted so `subagent list/show` can inspect it later.
+    pub fn run_subagent(
+        &self,
+        goal: &str,
+        parent_session: &str,
+    ) -> Result<crate::subagent::SubagentRecord, AgentError> {
+        let goal = goal.trim();
+        if goal.is_empty() {
+            return Err(AgentError::Planning(
+                "subagent goal must not be empty".to_string(),
+            ));
+        }
+        let core = self.core()?;
+        let id = crate::subagent::new_id();
+        let created_at_ms = wor_model::now_ms();
+        let preset = core.session_permission(parent_session);
+        let _ = core.set_session_permission(&id, &preset);
+        let approval = core.approval_mode(parent_session);
+        let _ = core.set_approval_mode(&id, &approval);
+        core.publish_event(
+            wor_event::EventKind::SubagentStarted,
+            json!({
+                "id": id,
+                "session": id,
+                "parent_session": parent_session,
+                "goal": goal,
+            }),
+        );
+        let mut record = crate::subagent::SubagentRecord {
+            id: id.clone(),
+            session: id.clone(),
+            parent_session: parent_session.to_string(),
+            goal: goal.to_string(),
+            status: "failed".to_string(),
+            ok: false,
+            summary: String::new(),
+            steps: 0,
+            created_at_ms,
+            finished_at_ms: created_at_ms,
+            error: None,
+        };
+        match self.run(goal, &id) {
+            Ok(report) => {
+                record.ok = report.ok;
+                record.status = if report.ok { "completed" } else { "failed" }.to_string();
+                record.summary = report.summary;
+                record.steps = report.steps.len();
+                record.finished_at_ms = wor_model::now_ms();
+            }
+            Err(err) => {
+                record.summary = format!("error: {err}");
+                record.error = Some(err.to_string());
+                record.finished_at_ms = wor_model::now_ms();
+            }
+        }
+        crate::subagent::append(&core, &record);
+        core.publish_event(
+            if record.ok {
+                wor_event::EventKind::SubagentCompleted
+            } else {
+                wor_event::EventKind::SubagentFailed
+            },
+            json!({
+                "id": record.id,
+                "parent_session": record.parent_session,
+                "ok": record.ok,
+                "steps": record.steps,
+                "summary": record.summary,
+            }),
+        );
+        Ok(record)
+    }
+
+    /// All persisted subagent records (oldest first).
+    pub fn list_subagents(&self) -> Result<Vec<crate::subagent::SubagentRecord>, AgentError> {
+        let core = self.core()?;
+        Ok(crate::subagent::load(core.as_ref()))
     }
 
     fn pending_map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Plan>> {

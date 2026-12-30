@@ -44,6 +44,9 @@ pub enum EventKind {
     ApprovalRequested,
     ApprovalResolved,
     FeedbackRecorded,
+    SubagentStarted,
+    SubagentCompleted,
+    SubagentFailed,
 }
 
 impl EventKind {
@@ -77,6 +80,9 @@ impl EventKind {
             EventKind::ApprovalRequested => "approval_requested",
             EventKind::ApprovalResolved => "approval_resolved",
             EventKind::FeedbackRecorded => "feedback_recorded",
+            EventKind::SubagentStarted => "subagent_started",
+            EventKind::SubagentCompleted => "subagent_completed",
+            EventKind::SubagentFailed => "subagent_failed",
         }
     }
 }

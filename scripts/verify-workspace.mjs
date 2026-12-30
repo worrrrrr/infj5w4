@@ -475,6 +475,53 @@ async function main() {
       JSON.stringify(scheduleFinal.data?.map((item) => item.name))
     );
 
+    // Subagents: isolated child sessions with persisted records and inherited permissions.
+    const subSpawn = await command('subagent spawn calculate 6 * 7 --session=verify-parent');
+    check(
+      'subagent spawn runs a goal in an isolated child session',
+      subSpawn.ok &&
+        subSpawn.data?.status === 'completed' &&
+        subSpawn.data?.ok === true &&
+        String(subSpawn.data?.session).startsWith('sub-') &&
+        subSpawn.data?.parent_session === 'verify-parent' &&
+        String(subSpawn.data?.summary).includes('succeeded: 42'),
+      `${subSpawn.data?.id} ${subSpawn.data?.status} ${subSpawn.data?.session}`
+    );
+    const subChild = subSpawn.data?.session;
+    const subList = await command('subagent list');
+    check(
+      'subagent list includes the completed run',
+      subList.ok &&
+        subList.data?.some((item) => item.id === subChild && item.goal === 'calculate 6 * 7'),
+      subList.output
+    );
+    const subShow = await command(`subagent show ${subChild}`);
+    check(
+      'subagent show returns persisted details',
+      subShow.ok &&
+        subShow.data?.goal === 'calculate 6 * 7' &&
+        subShow.data?.steps === 1 &&
+        subShow.data?.session === subChild,
+      subShow.output.split('\n')[0]
+    );
+    await command('permission set read_only --session=verify-parent-ro');
+    const subBlocked = await command(
+      'subagent spawn run echo nope --session=verify-parent-ro'
+    );
+    check(
+      'subagent inherits the parent session permission preset',
+      !subBlocked.ok &&
+        subBlocked.data?.status === 'failed' &&
+        String(subBlocked.data?.summary).includes('blocked by read_only permission preset'),
+      String(subBlocked.data?.summary || '').slice(0, 120)
+    );
+    const subMissing = await command('subagent show sub-missing');
+    check(
+      'subagent show reports missing ids',
+      !subMissing.ok && /not found/.test(subMissing.output),
+      subMissing.output
+    );
+
     const chat = await command('chat สวัสดี --session=verify-chat');
     check(
       'real AI path: chat calls OpenAI-compatible provider and returns token usage',

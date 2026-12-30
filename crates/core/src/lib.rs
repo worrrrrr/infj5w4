@@ -920,6 +920,17 @@ impl Core {
         }
     }
 
+    /// Read a JSON/string state value persisted in the core key/value store
+    /// (used by command extensions such as the agent's subagent registry).
+    pub fn get_state(&self, key: &str) -> Option<String> {
+        self.inner.storage.get_kv(key).ok().flatten()
+    }
+
+    /// Persist a string state value in the core key/value store.
+    pub fn set_state(&self, key: &str, value: &str) {
+        let _ = self.inner.storage.put_kv(key, value);
+    }
+
     /// All message feedback records sorted by session and message index.
     pub fn feedback(&self) -> Vec<feedback::FeedbackRecord> {
         let mut list: Vec<feedback::FeedbackRecord> =

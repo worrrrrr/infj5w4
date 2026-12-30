@@ -59,6 +59,7 @@
 	import OverviewPanel from '#lib/components/OverviewPanel.svelte';
 	import ReadingPanel from '#lib/components/ReadingPanel.svelte';
 	import SessionsPanel from '#lib/components/SessionsPanel.svelte';
+	import SubagentsPanel from '#lib/components/SubagentsPanel.svelte';
 	import TerminalPanel from '#lib/components/TerminalPanel.svelte';
 	import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/svelte/tabs';
 
@@ -1265,6 +1266,7 @@
 						<TabsTab value="browser">Browser</TabsTab>
 						<TabsTab value="automations">Automations</TabsTab>
 						<TabsTab value="approvals">Approvals</TabsTab>
+						<TabsTab value="subagents">Subagents</TabsTab>
 						<TabsTab value="terminal">Terminal</TabsTab>
 						<TabsTab value="events">Events</TabsTab>
 					</TabsList>
@@ -1313,6 +1315,10 @@
 
 					<TabsPanel value="approvals">
 						<ApprovalsPanel session={chatSession} onrefresh={() => refreshAll(true)} />
+					</TabsPanel>
+
+					<TabsPanel value="subagents">
+						<SubagentsPanel session={chatSession} onrefresh={() => refreshAll(true)} />
 					</TabsPanel>
 
 					<TabsPanel value="terminal">

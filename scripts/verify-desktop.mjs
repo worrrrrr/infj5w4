@@ -556,6 +556,30 @@ async function runUiTests(desktopUrl) {
       pendingInfo.split('\n')[0] || ''
     );
 
+    // 2d. Subagents tab: run a goal in a child session and inspect the record.
+    await clickByText('.context-panel', '[role="tab"]', 'Subagents');
+    await waitFor(`Boolean(document.querySelector('[aria-label="Subagent goal"]'))`, 'Subagents tab');
+    await fill('[aria-label="Subagent goal"]', 'calculate 4 * 4');
+    await sleep(120);
+    await click('[aria-label="Run subagent"]');
+    const subagentInfo = await waitFor(
+      `(() => {
+        const item = Array.from(document.querySelectorAll('.subagent-item')).find((node) =>
+          node.innerText.includes('calculate 4 * 4')
+        );
+        if (!item) return false;
+        const text = item.innerText;
+        return text.includes('completed') && text.includes('succeeded: 16') ? text.slice(0, 160) : false;
+      })()`,
+      'subagent completed result',
+      15000
+    );
+    check(
+      'headless UI: Subagents tab runs a goal in a child session (succeeded: 16)',
+      typeof subagentInfo === 'string' && subagentInfo.includes('completed'),
+      String(subagentInfo || '').split('\n')[0]
+    );
+
     // 3. Automations tab: add a 1s recurring schedule, wait for ticker output, remove it.
     await clickByText('.context-panel', '[role="tab"]', 'Automations');
     await waitFor(`Boolean(document.querySelector('[aria-label="Automation name"]'))`, 'Automations tab');

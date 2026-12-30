@@ -901,3 +901,79 @@ fn tool_approvals_block_agent_steps_until_allowed() {
     assert!(math.ok, "{}", math.output);
     assert!(math.output.contains("succeeded: 4"), "{}", math.output);
 }
+
+#[test]
+fn subagents_run_in_isolated_sessions_and_inherit_permissions() {
+    let (core, _agent, _dir) = setup();
+    let spawn = run_line(&core, "subagent spawn calculate 6 * 7 --session=parent-sub");
+    assert!(spawn.ok, "{}", spawn.output);
+    assert_eq!(spawn.data["status"], "completed");
+    assert_eq!(spawn.data["ok"], true);
+    assert_eq!(spawn.data["parent_session"], "parent-sub");
+    let child = spawn.data["session"].as_str().unwrap().to_string();
+    assert!(child.starts_with("sub-"), "{child}");
+    assert_ne!(child, "parent-sub");
+    assert!(
+        spawn.data["summary"]
+            .as_str()
+            .unwrap()
+            .contains("succeeded: 42"),
+        "{}",
+        spawn.output
+    );
+
+    // The child has its own history; the parent session is not polluted.
+    let child_session = core.context().session(&child).unwrap();
+    assert_eq!(child_session.messages.len(), 2);
+    assert_eq!(child_session.messages[0].content, "calculate 6 * 7");
+    assert!(core.context().session("parent-sub").is_none());
+
+    let list = run_line(&core, "subagent list");
+    assert!(list.ok, "{}", list.output);
+    assert_eq!(list.data.as_array().unwrap().len(), 1);
+    let show = run_line(&core, &format!("subagent show {child}"));
+    assert!(show.ok, "{}", show.output);
+    assert_eq!(show.data["id"], child);
+
+    // Subagents inherit the parent's permission preset.
+    core.set_session_permission("parent-ro", "read_only")
+        .unwrap();
+    let blocked = run_line(&core, "subagent spawn run echo nope --session=parent-ro");
+    assert!(!blocked.ok, "{}", blocked.output);
+    assert_eq!(blocked.data["status"], "failed");
+    assert!(
+        blocked.data["summary"]
+            .as_str()
+            .unwrap()
+            .contains("blocked by read_only permission preset"),
+        "{}",
+        blocked.output
+    );
+    let empty = run_line(&core, "subagent spawn --session=parent-sub");
+    assert!(!empty.ok);
+    assert!(!run_line(&core, "subagent show sub-missing").ok);
+
+    let events = run_line(&core, "events --limit=40");
+    assert!(
+        events.output.contains("subagent_started"),
+        "{}",
+        events.output
+    );
+    assert!(
+        events.output.contains("subagent_completed"),
+        "{}",
+        events.output
+    );
+    assert!(
+        events.output.contains("subagent_failed"),
+        "{}",
+        events.output
+    );
+
+    // Records persist in the core state and are visible to a fresh runtime.
+    let fresh = wor_agent::AgentRuntime::new(&core);
+    let records = fresh.list_subagents().unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].id, child);
+    assert_eq!(records[1].status, "failed");
+}
