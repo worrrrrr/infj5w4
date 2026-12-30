@@ -254,6 +254,9 @@ fn read_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>, HttpError
 }
 
 fn handle_connection(mut stream: TcpStream, api: Arc<dyn SystemApi>, config: HttpConfig) {
+    // On Windows an accepted socket can inherit the listener's non-blocking
+    // mode; blocking mode is required for read_line to wait for headers.
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
     let request = match read_request(&mut stream) {

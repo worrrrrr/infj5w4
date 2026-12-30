@@ -829,7 +829,7 @@ fn commands_cover_the_builtin_language() {
         "task <list|show|wait|cancel>",
         "config <show|get|set|init|path>",
         "token <create|list|revoke>",
-        "memory <sessions|show|clear>",
+        "memory <sessions|show|rename|fork|clear>",
     ] {
         assert!(
             help.output.contains(expected),
@@ -972,9 +972,19 @@ fn commands_cover_the_builtin_language() {
     let sessions = core.execute_line(&ctx, "memory sessions");
     assert!(sessions.ok);
     assert!(sessions.output.contains("demo"));
+    let renamed = core.execute_line(&ctx, "memory rename demo My Demo Session");
+    assert!(renamed.ok, "{}", renamed.output);
+    assert_eq!(renamed.data["title"], "My Demo Session");
     let session = core.execute_line(&ctx, "memory show demo");
     assert!(session.ok);
     assert!(session.output.contains("hello memory"));
+    assert!(session.output.contains("My Demo Session"));
+    let forked = core.execute_line(&ctx, "memory fork demo demo-fork");
+    assert!(forked.ok, "{}", forked.output);
+    assert_eq!(forked.data["messages"], 1);
+    let forked_session = core.execute_line(&ctx, "memory show demo-fork");
+    assert!(forked_session.ok);
+    assert!(forked_session.output.contains("hello memory"));
     let cleared = core.execute_line(&ctx, "memory clear demo");
     assert!(cleared.ok, "{}", cleared.output);
     assert!(!core.execute_line(&ctx, "memory clear demo").ok);

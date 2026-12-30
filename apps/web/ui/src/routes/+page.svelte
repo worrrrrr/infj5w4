@@ -34,6 +34,16 @@
 	import { Button } from '@ui-sdk/svelte/button';
 	import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/svelte/collapsible';
 	import {
+		Command,
+		CommandEmpty,
+		CommandGroup,
+		CommandGroupLabel,
+		CommandInput,
+		CommandItem,
+		CommandList
+	} from '@ui-sdk/svelte/command';
+	import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from '@ui-sdk/svelte/dialog';
+	import {
 		Combobox,
 		ComboboxContent,
 		ComboboxEmpty,
@@ -100,6 +110,22 @@
 
 	let tab = $state<TabId>('workspace');
 	let rightOpen = $state(true);
+	type ThemeId = 'ocean' | 'violet' | 'emerald' | 'sunset';
+	const THEMES: { id: ThemeId; label: string }[] = [
+		{ id: 'ocean', label: 'Ocean' },
+		{ id: 'violet', label: 'Violet' },
+		{ id: 'emerald', label: 'Emerald' },
+		{ id: 'sunset', label: 'Sunset' }
+	];
+	let theme = $state<ThemeId>('ocean');
+	let railWidth = $state(68);
+	let panelWidth = $state(280);
+	let railCollapsed = $state(false);
+	let dragMode = $state<'rail' | 'panel' | null>(null);
+	let dragStartX = 0;
+	let dragStartWidth = 0;
+	let archivedSessions = $state<string[]>([]);
+	let showArchived = $state(false);
 	let status = $state<WorStatus | null>(null);
 	let health = $state<SystemHealth | null>(null);
 	let backends = $state<BackendInfo[]>([]);
@@ -152,6 +178,96 @@
 		updated_at_ms: number;
 	};
 	let chatSessions = $state<SessionSummary[]>([]);
+	let sessionQuery = $state('');
+	let sessionTitleInput = $state('');
+	let panelTab = $state('context');
+	let paletteOpen = $state(false);
+	type TerminalLine = { id: string; kind: 'cmd' | 'out' | 'err'; text: string };
+	let terminalInput = $state('');
+	let terminalBusy = $state(false);
+	let terminalLines = $state<TerminalLine[]>([
+		{ id: 'welcome', kind: 'out', text: 'WOR Terminal — พิมพ์คำสั่งแล้วกด Enter (เช่น echo hello)' }
+	]);
+	let terminalHistory = $state<string[]>([]);
+	let terminalHistoryPos = $state(-1);
+
+	let filteredSessions = $derived.by(() => {
+		const query = sessionQuery.trim().toLowerCase();
+		return chatSessions.filter((session) => {
+			const archived = archivedSessions.includes(session.id);
+			if (showArchived !== archived) return false;
+			if (!query) return true;
+			const title = (session.title || '').toLowerCase();
+			return session.id.toLowerCase().includes(query) || title.includes(query);
+		});
+	});
+
+	function startResize(mode: 'rail' | 'panel', event: PointerEvent): void {
+		dragMode = mode;
+		dragStartX = event.clientX;
+		dragStartWidth = mode === 'rail' ? railWidth : panelWidth;
+		(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+	}
+
+	function onResizeMove(event: PointerEvent): void {
+		if (!dragMode) return;
+		const dx = event.clientX - dragStartX;
+		if (dragMode === 'rail') {
+			railWidth = Math.min(220, Math.max(58, Math.round(dragStartWidth + dx)));
+		} else {
+			panelWidth = Math.min(460, Math.max(240, Math.round(dragStartWidth - dx)));
+		}
+	}
+
+	function endResize(): void {
+		dragMode = null;
+	}
+
+	function toggleRail(): void {
+		railCollapsed = !railCollapsed;
+	}
+
+	function toggleArchiveCurrent(): void {
+		const session = chatSession.trim() || 'web';
+		if (archivedSessions.includes(session)) {
+			archivedSessions = archivedSessions.filter((id) => id !== session);
+		} else {
+			archivedSessions = [...archivedSessions, session];
+			newChat();
+		}
+	}
+
+	async function forkCurrentSession(): Promise<void> {
+		const source = chatSession.trim() || 'web';
+		const target = `${source}-fork-${Date.now().toString(36)}`;
+		try {
+			const response = await executeCommand(`memory fork ${quoteArg(source)} ${quoteArg(target)}`);
+			if (!response.ok) {
+				chatError = response.output || 'fork failed';
+				return;
+			}
+			chatSession = target;
+			chatHistoryLoaded = false;
+			await loadChatHistory();
+		} catch (err) {
+			chatError = errorText(err);
+		}
+	}
+
+	$effect(() => {
+		if (typeof document === 'undefined') return;
+		document.documentElement.dataset.theme = theme;
+		try {
+			localStorage.setItem('wor.theme', theme);
+			localStorage.setItem('wor.railWidth', String(railWidth));
+			localStorage.setItem('wor.panelWidth', String(panelWidth));
+			localStorage.setItem('wor.railCollapsed', railCollapsed ? '1' : '0');
+			localStorage.setItem('wor.rightOpen', rightOpen ? '1' : '0');
+			localStorage.setItem('wor.archived', JSON.stringify(archivedSessions));
+		} catch {
+			// Storage may be unavailable in private browsing.
+		}
+	});
 
 	let currentTabLabel = $derived(TABS.find((item) => item.id === tab)?.label ?? 'Workspace');
 	let currentTabIcon = $derived(TAB_ICONS[tab]);
@@ -357,7 +473,144 @@
 		if (!sessionId || sessionId === chatSession) return;
 		chatSession = sessionId;
 		chatHistoryLoaded = false;
+		sessionTitleInput = '';
 		void loadChatHistory();
+	}
+
+	async function renameCurrentSession(): Promise<void> {
+		const title = sessionTitleInput.trim();
+		const session = chatSession.trim() || 'web';
+		if (!title) return;
+		try {
+			const response = await executeCommand(`memory rename ${quoteArg(session)} ${quoteArg(title)}`);
+			if (!response.ok) {
+				chatError = response.output || 'rename failed';
+				return;
+			}
+			sessionTitleInput = '';
+			await loadSessions();
+		} catch (err) {
+			chatError = errorText(err);
+		}
+	}
+
+	async function clearCurrentSession(): Promise<void> {
+		const session = chatSession.trim() || 'web';
+		try {
+			await executeCommand(`memory clear ${quoteArg(session)}`);
+			chatMessages = [];
+			sessionTitleInput = '';
+			chatError = null;
+			await loadSessions();
+		} catch (err) {
+			chatError = errorText(err);
+		}
+	}
+
+	function exportCurrentSession(): void {
+		const payload = JSON.stringify(
+			{
+				session: chatSession,
+				exported_at: new Date().toISOString(),
+				messages: chatMessages
+			},
+			null,
+			2
+		);
+		const blob = new Blob([payload], { type: 'application/json' });
+		const url = URL.createObjectURL(blob);
+		const link = document.createElement('a');
+		link.href = url;
+		link.download = `wor-session-${chatSession || 'web'}.json`;
+		link.click();
+		URL.revokeObjectURL(url);
+	}
+
+	async function runTerminalCommand(): Promise<void> {
+		const command = terminalInput.trim();
+		if (!command || terminalBusy) return;
+		terminalInput = '';
+		terminalHistory = [command, ...terminalHistory.filter((item) => item !== command)].slice(0, 50);
+		terminalHistoryPos = -1;
+		terminalBusy = true;
+		terminalLines = [...terminalLines, { id: `c-${Date.now()}`, kind: 'cmd', text: command }];
+		try {
+			const response = await executeCommand(
+				`run shell.exec ${quoteArg(JSON.stringify({ command }))}`
+			);
+			const task = response.data as {
+				output?: { stdout?: string; stderr?: string; exit_code?: number; success?: boolean };
+				error?: { message?: string };
+			} | null;
+			const output = task?.output;
+			const parts: string[] = [];
+			if (output?.stdout?.trim()) parts.push(output.stdout.trimEnd());
+			if (output?.stderr?.trim()) parts.push(output.stderr.trimEnd());
+			if (task?.error?.message) parts.push(task.error.message);
+			if (parts.length === 0) parts.push(response.output || (response.ok ? '(no output)' : 'command failed'));
+			const ok = response.ok && !task?.error;
+			terminalLines = [
+				...terminalLines,
+				{ id: `o-${Date.now()}`, kind: ok ? 'out' : 'err', text: parts.join('\n') }
+			];
+			await refreshAll(true);
+		} catch (err) {
+			terminalLines = [
+				...terminalLines,
+				{ id: `e-${Date.now()}`, kind: 'err', text: errorText(err) }
+			];
+		} finally {
+			terminalBusy = false;
+			await tick();
+			document.getElementById('terminal-output')?.scrollTo({ top: 999999 });
+		}
+	}
+
+	function onTerminalKeydown(event: KeyboardEvent): void {
+		if (event.key === 'Enter' && !event.shiftKey) {
+			event.preventDefault();
+			void runTerminalCommand();
+			return;
+		}
+		if (event.key === 'ArrowUp' && terminalHistory.length > 0) {
+			event.preventDefault();
+			const next = Math.min(terminalHistoryPos + 1, terminalHistory.length - 1);
+			terminalHistoryPos = next;
+			terminalInput = terminalHistory[next] ?? '';
+		}
+		if (event.key === 'ArrowDown' && terminalHistoryPos >= 0) {
+			event.preventDefault();
+			const next = terminalHistoryPos - 1;
+			terminalHistoryPos = next;
+			terminalInput = next >= 0 ? (terminalHistory[next] ?? '') : '';
+		}
+	}
+
+	function runPaletteAction(value: string): void {
+		paletteOpen = false;
+		if (value.startsWith('tab:')) {
+			tab = value.slice(4) as TabId;
+		} else if (value.startsWith('session:')) {
+			tab = 'workspace';
+			selectSession(value.slice(8));
+		} else if (value === 'action:new-chat') {
+			tab = 'workspace';
+			newChat();
+		} else if (value === 'action:refresh') {
+			void onRefresh();
+		} else if (value === 'action:toggle-panel') {
+			rightOpen = !rightOpen;
+		} else if (value === 'action:focus-composer') {
+			tab = 'workspace';
+			window.setTimeout(() => document.getElementById('workspace-input')?.focus(), 0);
+		}
+	}
+
+	function onGlobalKeydown(event: KeyboardEvent): void {
+		if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+			event.preventDefault();
+			paletteOpen = !paletteOpen;
+		}
 	}
 
 	async function loadChatHistory(): Promise<void> {
@@ -531,15 +784,34 @@
 
 	onMount(() => {
 		tokenActive = loadToken().length > 0;
+		try {
+			const savedTheme = localStorage.getItem('wor.theme');
+			if (savedTheme && THEMES.some((item) => item.id === savedTheme)) theme = savedTheme as ThemeId;
+			const savedRail = Number(localStorage.getItem('wor.railWidth'));
+			if (Number.isFinite(savedRail) && savedRail >= 58 && savedRail <= 220) railWidth = savedRail;
+			const savedPanel = Number(localStorage.getItem('wor.panelWidth'));
+			if (Number.isFinite(savedPanel) && savedPanel >= 240 && savedPanel <= 460) panelWidth = savedPanel;
+			railCollapsed = localStorage.getItem('wor.railCollapsed') === '1';
+			const savedRight = localStorage.getItem('wor.rightOpen');
+			if (savedRight === '0') rightOpen = false;
+			const savedArchived = JSON.parse(localStorage.getItem('wor.archived') || '[]');
+			if (Array.isArray(savedArchived)) archivedSessions = savedArchived.filter((id) => typeof id === 'string');
+		} catch {
+			// Fall back to defaults when storage has invalid data.
+		}
 		void refreshAll();
 		void loadChatHistory();
 		void loadSessions();
+		window.addEventListener('keydown', onGlobalKeydown);
 		const timer = window.setInterval(() => {
 			if (document.visibilityState === 'visible' && !commandBusy && !chatBusy && !readingBusy) {
 				void refreshAll(true);
 			}
 		}, 4000);
-		return () => window.clearInterval(timer);
+		return () => {
+			window.clearInterval(timer);
+			window.removeEventListener('keydown', onGlobalKeydown);
+		};
 	});
 
 	let statusHealth = $derived.by(() => {
@@ -556,9 +828,11 @@
 	});
 </script>
 
-<div class="app-shell">
+<svelte:window onpointermove={onResizeMove} onpointerup={endResize} />
+
+<div class="app-shell" style={`--rail-w:${railWidth}px; --panel-w:${panelWidth}px;`}>
 	<Tabs bind:value={tab} orientation="vertical" class="shell-tabs">
-		<aside class="rail">
+		<aside class={{ rail: true, collapsed: railCollapsed }}>
 			<div class="rail-brand" title="WOR">W</div>
 			<TabsList class="rail-list" aria-label="Sections">
 				{#each TABS as item (item.id)}
@@ -580,10 +854,31 @@
 				</button>
 			</div>
 		</aside>
+		{#if !railCollapsed}
+			<div
+				class="resize-handle rail-handle"
+				role="separator"
+				aria-label="Resize sidebar"
+				aria-orientation="vertical"
+				onpointerdown={(event) => startResize('rail', event)}
+			></div>
+		{/if}
 
 		<div class="main-column">
 			<header class="topbar">
 				<div class="topbar-title">
+					<button
+						type="button"
+						class="topbar-btn icon-only"
+						onclick={toggleRail}
+						aria-label={railCollapsed ? 'Show sidebar' : 'Hide sidebar'}
+						title={railCollapsed ? 'Show sidebar' : 'Hide sidebar'}
+					>
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<rect x="3" y="4" width="18" height="16" rx="2" />
+							<path d="M9 4v16" />
+						</svg>
+					</button>
 					<span class="topbar-icon" aria-hidden="true">{@html currentTabIcon}</span>
 					<div>
 						<span class="topbar-eyebrow">WOR · {status?.mode ?? 'autonomous'}</span>
@@ -1420,99 +1715,263 @@
 		</div>
 
 		{#if rightOpen}
+			<div
+				class="resize-handle panel-handle"
+				role="separator"
+				aria-label="Resize side panel"
+				aria-orientation="vertical"
+				onpointerdown={(event) => startResize('panel', event)}
+			></div>
 			<aside class="context-panel">
 				<div class="panel-head">
-					<span class="panel-title">Context</span>
+					<span class="panel-title">Side panel</span>
 					<button
 						type="button"
 						class="panel-close"
-						aria-label="ซ่อนแผง Context"
+						aria-label="ซ่อน Side panel"
 						onclick={() => (rightOpen = false)}
 					>
 						×
 					</button>
 				</div>
 
-				{#if status}
-					<div class="panel-card">
-						<div class="panel-label">System</div>
-						<div class="panel-kv"><span>State</span><strong>{status.state}</strong></div>
-						<div class="panel-kv"><span>Mode</span><strong>{status.mode}</strong></div>
-						<div class="panel-kv">
-							<span>Backends</span><strong>{status.backends.healthy}/{status.backends.total} healthy</strong>
-						</div>
-						<div class="panel-kv"><span>Capabilities</span><strong>{status.capabilities}</strong></div>
-						<div class="panel-kv"><span>Tasks</span><strong>{status.tasks.total}</strong></div>
-						<div class="panel-kv">
-							<span>Memory</span><strong>{status.memory.sessions} sessions · {status.memory.messages} msgs</strong>
-						</div>
-						<div class="panel-kv">
-							<span>AI planner</span><strong>{status.ai.enabled ? 'external' : 'rules only'}</strong>
-						</div>
-					</div>
-				{/if}
+				<Tabs bind:value={panelTab} class="side-tabs">
+					<TabsList class="side-tabs-list" aria-label="Side panel">
+						<TabsTab value="context">Context</TabsTab>
+						<TabsTab value="sessions">Sessions</TabsTab>
+						<TabsTab value="terminal">Terminal</TabsTab>
+						<TabsTab value="events">Events</TabsTab>
+					</TabsList>
 
-				<div class="panel-card">
-					<div class="panel-label">Workspace session</div>
-					<div class="panel-row">
-						<input
-							type="text"
-							class="panel-input mono"
-							bind:value={chatSession}
-							onchange={() => void loadChatHistory()}
-							placeholder="session name"
-							aria-label="Workspace session"
-						/>
-						<button type="button" class="panel-btn" onclick={newChat}>New</button>
-					</div>
-					{#if chatSessions.length > 0}
-						<div class="session-list" aria-label="Recent sessions">
-							{#each chatSessions as session (session.id)}
+					<TabsPanel value="context">
+						{#if status}
+							<div class="panel-card">
+								<div class="panel-label">System</div>
+								<div class="panel-kv"><span>State</span><strong>{status.state}</strong></div>
+								<div class="panel-kv"><span>Mode</span><strong>{status.mode}</strong></div>
+								<div class="panel-kv">
+									<span>Backends</span><strong>{status.backends.healthy}/{status.backends.total} healthy</strong>
+								</div>
+								<div class="panel-kv"><span>Capabilities</span><strong>{status.capabilities}</strong></div>
+								<div class="panel-kv"><span>Tasks</span><strong>{status.tasks.total}</strong></div>
+								<div class="panel-kv">
+									<span>Memory</span><strong>{status.memory.sessions} sessions · {status.memory.messages} msgs</strong>
+								</div>
+								<div class="panel-kv">
+									<span>AI planner</span><strong>{status.ai.enabled ? 'external' : 'rules only'}</strong>
+								</div>
+							</div>
+						{/if}
+
+						<div class="panel-card">
+							<div class="panel-label">Appearance</div>
+							<div class="theme-row">
+								{#each THEMES as item (item.id)}
+									<button
+										type="button"
+										class={{ 'theme-dot': true, [`theme-${item.id}`]: true, active: theme === item.id }}
+										aria-label={item.label}
+										title={item.label}
+										aria-pressed={theme === item.id}
+										onclick={() => (theme = item.id)}
+									></button>
+								{/each}
+							</div>
+						</div>
+
+						<div class="panel-card">
+							<div class="panel-label">Quick actions</div>
+							<div class="panel-links">
+								<button type="button" onclick={() => (tab = 'reading')}>ดูดวง / Reading</button>
+								<button type="button" onclick={() => (tab = 'command')}>Command line</button>
+								<button type="button" onclick={() => (tab = 'tasks')}>Tasks</button>
+								<button type="button" onclick={() => (paletteOpen = true)}>Command palette ⌘K</button>
+							</div>
+						</div>
+
+						<div class="panel-card">
+							<div class="panel-label">API token</div>
+							{#if tokenActive}
+								<div class="panel-row">
+									<span class="badge badge-good">token set</span>
+									<button type="button" class="panel-btn" onclick={clearToken}>Clear token</button>
+								</div>
+							{:else}
+								<div class="panel-row">
+									<input
+										type="text"
+										class="panel-input mono"
+										placeholder="Bearer token (wor_...)"
+										bind:value={tokenInput}
+										aria-label="Bearer token"
+									/>
+									<button
+										type="button"
+										class="panel-btn"
+										onclick={applyToken}
+										disabled={!tokenInput.trim()}
+									>
+										Use
+									</button>
+								</div>
+							{/if}
+						</div>
+					</TabsPanel>
+
+					<TabsPanel value="sessions">
+						<div class="panel-card">
+							<div class="panel-label">Current session</div>
+							<div class="panel-row">
+								<input
+									type="text"
+									class="panel-input mono"
+									bind:value={chatSession}
+									onchange={() => void loadChatHistory()}
+									placeholder="session name"
+									aria-label="Workspace session"
+								/>
+								<button type="button" class="panel-btn" onclick={newChat}>New</button>
+							</div>
+							<div class="panel-row" style="margin-top: 7px">
+								<input
+									type="text"
+									class="panel-input"
+									bind:value={sessionTitleInput}
+									onkeydown={(event) => {
+										if (event.key === 'Enter') {
+											event.preventDefault();
+											void renameCurrentSession();
+										}
+									}}
+									placeholder="ตั้งชื่อ session..."
+									aria-label="Session title"
+								/>
 								<button
 									type="button"
-									class={{ 'session-item': true, active: session.id === chatSession }}
-									onclick={() => selectSession(session.id)}
+									class="panel-btn"
+									disabled={!sessionTitleInput.trim()}
+									onclick={() => void renameCurrentSession()}
 								>
-									<span class="session-name">{session.title || session.id}</span>
-									<span class="session-meta">{session.message_count}</span>
+									Rename
 								</button>
-							{/each}
+							</div>
+							<div class="panel-row" style="margin-top: 7px; flex-wrap: wrap">
+								<button type="button" class="panel-btn" onclick={exportCurrentSession}>Export JSON</button>
+								<button
+									type="button"
+									class="panel-btn"
+									disabled={chatMessages.length === 0}
+									onclick={() => void forkCurrentSession()}
+								>
+									Fork
+								</button>
+								<button type="button" class="panel-btn" onclick={toggleArchiveCurrent}>
+									{archivedSessions.includes(chatSession.trim() || 'web') ? 'Unarchive' : 'Archive'}
+								</button>
+								<button
+									type="button"
+									class="panel-btn danger"
+									disabled={chatMessages.length === 0}
+									onclick={() => void clearCurrentSession()}
+								>
+									Clear chat
+								</button>
+							</div>
 						</div>
-					{/if}
-					<div class="panel-links">
-						<button type="button" onclick={() => (tab = 'reading')}>ดูดวง / Reading</button>
-						<button type="button" onclick={() => (tab = 'command')}>Command line</button>
-						<button type="button" onclick={() => (tab = 'tasks')}>Tasks</button>
-					</div>
-				</div>
 
-				<div class="panel-card">
-					<div class="panel-label">API token</div>
-					{#if tokenActive}
-						<div class="panel-row">
-							<span class="badge badge-good">token set</span>
-							<button type="button" class="panel-btn" onclick={clearToken}>Clear token</button>
-						</div>
-					{:else}
-						<div class="panel-row">
+						<div class="panel-card">
+							<div class="panel-label">Sessions ({filteredSessions.length})</div>
 							<input
-								type="text"
-								class="panel-input mono"
-								placeholder="Bearer token (wor_...)"
-								bind:value={tokenInput}
-								aria-label="Bearer token"
+								type="search"
+								class="panel-input session-search"
+								bind:value={sessionQuery}
+								placeholder="ค้นหา session..."
+								aria-label="Search sessions"
 							/>
-							<button
-								type="button"
-								class="panel-btn"
-								onclick={applyToken}
-								disabled={!tokenInput.trim()}
-							>
-								Use
-							</button>
+							<label class="archived-toggle small muted">
+								<input type="checkbox" bind:checked={showArchived} /> แสดงเฉพาะที่ archive
+							</label>
+							{#if filteredSessions.length > 0}
+								<div class="session-list" aria-label="Recent sessions">
+									{#each filteredSessions as session (session.id)}
+										<button
+											type="button"
+											class={{ 'session-item': true, active: session.id === chatSession }}
+											onclick={() => selectSession(session.id)}
+										>
+											<span class="session-name">{session.title || session.id}</span>
+											<span class="session-meta">{session.message_count}</span>
+										</button>
+									{/each}
+								</div>
+							{:else}
+								<p class="muted small" style="margin: 8px 0 0">ไม่พบ session</p>
+							{/if}
 						</div>
-					{/if}
-				</div>
+					</TabsPanel>
+
+					<TabsPanel value="terminal">
+						<div class="panel-card terminal-card">
+							<div class="panel-label">Terminal (shell.exec)</div>
+							<div class="terminal-output" id="terminal-output" aria-live="polite">
+								{#each terminalLines as line (line.id)}
+									<div class="terminal-line {line.kind}">
+										{#if line.kind === 'cmd'}<span class="terminal-prompt">›</span>{/if}
+										<pre>{line.text}</pre>
+									</div>
+								{/each}
+								{#if terminalBusy}
+									<div class="terminal-line out"><pre>กำลังรัน…</pre></div>
+								{/if}
+							</div>
+							<form
+								class="terminal-form"
+								onsubmit={(event) => {
+									event.preventDefault();
+									void runTerminalCommand();
+								}}
+							>
+								<span class="terminal-prompt">›</span>
+								<input
+									type="text"
+									class="terminal-input mono"
+									bind:value={terminalInput}
+									onkeydown={onTerminalKeydown}
+									placeholder="echo hello"
+									aria-label="Terminal command"
+									autocomplete="off"
+									spellcheck="false"
+								/>
+								<button
+									type="submit"
+									class="panel-btn"
+									disabled={terminalBusy || !terminalInput.trim()}
+								>
+									Run
+								</button>
+							</form>
+						</div>
+					</TabsPanel>
+
+					<TabsPanel value="events">
+						<div class="panel-card">
+							<div class="panel-label">Recent events ({events.length})</div>
+							{#if events.length === 0}
+								<p class="muted small" style="margin: 0">ยังไม่มี events</p>
+							{:else}
+								<div class="panel-events">
+									{#each [...events].reverse().slice(0, 40) as event (event.id)}
+										<div class="panel-event">
+											<span class="badge {stateClass(event.kind)}">{event.kind}</span>
+											<span class="panel-event-time">{formatTime(event.timestamp_ms)}</span>
+											<div class="panel-event-data mono">{formatCompact(event.data)}</div>
+										</div>
+									{/each}
+								</div>
+							{/if}
+						</div>
+					</TabsPanel>
+				</Tabs>
 
 				<div class="panel-foot">
 					WOR {status?.version ?? ''} · data {status?.data_dir ?? '—'}
@@ -1521,3 +1980,41 @@
 		{/if}
 	</Tabs>
 </div>
+
+<Dialog bind:open={paletteOpen}>
+	<DialogBackdrop />
+	<DialogContent class="palette-dialog">
+		<DialogTitle class="palette-title">Command palette</DialogTitle>
+		<Command onAction={runPaletteAction}>
+			<div class="palette-input-row">
+				<CommandInput aria-label="Search commands" placeholder="ค้นหา command, หน้า, session..." />
+			</div>
+			<CommandEmpty>ไม่พบรายการ</CommandEmpty>
+			<CommandList>
+				<CommandGroup>
+					<CommandGroupLabel>ไปที่หน้า</CommandGroupLabel>
+					{#each TABS as item (item.id)}
+						<CommandItem value={`tab:${item.id}`} keywords={['go', item.label]}>{item.label}</CommandItem>
+					{/each}
+				</CommandGroup>
+				<CommandGroup>
+					<CommandGroupLabel>Actions</CommandGroupLabel>
+					<CommandItem value="action:new-chat" keywords={['new', 'chat', 'session']}>เริ่มแชทใหม่</CommandItem>
+					<CommandItem value="action:focus-composer" keywords={['focus', 'input']}>โฟกัสช่องแชท</CommandItem>
+					<CommandItem value="action:refresh" keywords={['reload']}>Refresh ข้อมูลระบบ</CommandItem>
+					<CommandItem value="action:toggle-panel" keywords={['sidebar', 'context']}>เปิด/ซ่อน Side panel</CommandItem>
+				</CommandGroup>
+				{#if chatSessions.length > 0}
+					<CommandGroup>
+						<CommandGroupLabel>Sessions</CommandGroupLabel>
+						{#each chatSessions as session (session.id)}
+							<CommandItem value={`session:${session.id}`} keywords={[session.id, session.title ?? '']}>
+								{session.title || session.id}
+							</CommandItem>
+						{/each}
+					</CommandGroup>
+				{/if}
+			</CommandList>
+		</Command>
+	</DialogContent>
+</Dialog>

@@ -162,13 +162,23 @@ task list|show|wait|cancel ...      Inspect and control tasks
 events [--limit=N]                  Show recent events
 config show|get|set|init|path ...   Inspect or update configuration
 token create|list|revoke ...        Manage API tokens (admin)
-memory sessions|show|clear ...      Inspect or clear agent memory
+memory sessions|show|rename|fork|clear ...  Inspect, rename, fork or clear agent memory
 ask <goal> [--session=name]         Plan and execute a goal with the agent
 plan <goal>                         Show the agent's plan without executing
 version | whoami                    Version and current principal
 tui                                 Interactive terminal interface
 serve                               Start the HTTP/JSON API and web UI server
 ```
+
+## Web Workspace UI
+
+The Svelte web UI provides a three-column workspace modeled after modern agent desktops:
+
+- **Left rail** — Workspace, ดูดวง / Reading, Command, Tasks (badge), Capabilities, Backends, Events, Overview; collapsible and resizable with persisted widths.
+- **Workspace chat** — conversation history per session, plan steps, copy / regenerate message actions, `Mode` (Ask / Plan) and `Model` (WOR Rules / Auto) selectors, prompt chips and new-chat button.
+- **Side panel** — Context (system status, appearance themes, quick actions, API token), Sessions (search, rename, fork, archive, export JSON, clear), Terminal (`shell.exec` with command history), and Events.
+- **Command palette** — `Ctrl/Cmd+K` to jump to any page/session or run actions (new chat, focus composer, refresh, toggle side panel).
+- **Themes** — Ocean, Violet, Emerald and Sunset accent presets persisted in `localStorage`.
 
 ## HTTP API
 

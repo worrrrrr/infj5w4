@@ -71,8 +71,8 @@ fn builtin_specs() -> Vec<CommandSpec> {
         .admin(),
         CommandSpec::new(
             "memory",
-            "memory <sessions|show|clear> ...",
-            "Inspect or clear agent session memory",
+            "memory <sessions|show|rename|fork|clear> ...",
+            "Inspect, rename, fork or clear agent session memory",
         ),
         CommandSpec::new("whoami", "whoami", "Show the current principal"),
     ]
@@ -810,6 +810,72 @@ impl Core {
                     None => CommandResponse::err(format!("session '{id}' not found")),
                 }
             }
+            "rename" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(id) = command.arg(1) else {
+                    return missing_arg("memory rename <session> <title>");
+                };
+                let title = command.args[2..].join(" ");
+                let title = title.trim();
+                if title.is_empty() {
+                    return missing_arg("memory rename <session> <title>");
+                }
+                match self.context().set_title(id, title) {
+                    Ok(()) => {
+                        self.publish_event(
+                            wor_event::EventKind::MemoryUpdated,
+                            json!({"action": "rename", "session": id, "title": title}),
+                        );
+                        CommandResponse::ok_data(
+                            format!("renamed session '{id}' to '{title}'"),
+                            json!({"session": id, "title": title}),
+                        )
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "fork" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(source) = command.arg(1) else {
+                    return missing_arg("memory fork <source> <target>");
+                };
+                let Some(target) = command.arg(2) else {
+                    return missing_arg("memory fork <source> <target>");
+                };
+                if source == target {
+                    return CommandResponse::err("source and target session must differ");
+                }
+                let Some(session) = self.context().session(source) else {
+                    return CommandResponse::err(format!("session '{source}' not found"));
+                };
+                if self.context().session(target).is_some() {
+                    return CommandResponse::err(format!("session '{target}' already exists"));
+                }
+                let mut copied = 0usize;
+                for message in session.messages {
+                    if let Err(err) = self.context().append_with_metadata(
+                        target,
+                        message.role,
+                        message.content,
+                        message.metadata,
+                    ) {
+                        return CommandResponse::err(format!("error: {err}"));
+                    }
+                    copied += 1;
+                }
+                self.publish_event(
+                    wor_event::EventKind::MemoryUpdated,
+                    json!({"action": "fork", "source": source, "target": target, "messages": copied}),
+                );
+                CommandResponse::ok_data(
+                    format!("forked session '{source}' -> '{target}' ({copied} messages)"),
+                    json!({"source": source, "target": target, "messages": copied}),
+                )
+            }
             "clear" => {
                 if let Err(resp) = require(&ctx.principal, Permission::Execute) {
                     return resp;
@@ -839,7 +905,7 @@ impl Core {
                 }
             }
             other => CommandResponse::err(format!(
-                "unknown memory subcommand '{other}'. usage: memory <sessions|show|clear> ..."
+                "unknown memory subcommand '{other}'. usage: memory <sessions|show|rename|fork|clear> ..."
             )),
         }
     }
