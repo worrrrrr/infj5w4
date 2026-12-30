@@ -119,6 +119,11 @@ fn builtin_specs() -> Vec<CommandSpec> {
             "session <export|import> ...",
             "Export a session as JSON or import a session JSON (with --session and --replace)",
         ),
+        CommandSpec::new(
+            "settings",
+            "settings <get|set|shortcuts> ...",
+            "Read or update user settings (custom_instructions) and list keyboard shortcuts",
+        ),
         CommandSpec::new("whoami", "whoami", "Show the current principal"),
     ]
 }
@@ -282,6 +287,7 @@ impl CommandRunner for Core {
             "skills" => self.cmd_skills(ctx, command),
             "plugin" => self.cmd_plugin(ctx, command),
             "session" => self.cmd_session(ctx, command),
+            "settings" => self.cmd_settings(ctx, command),
             "whoami" => self.cmd_whoami(ctx),
             other => {
                 let extensions = lock_rw(&self.inner.extensions).clone();
@@ -2133,6 +2139,91 @@ impl Core {
             }
             other => CommandResponse::err(format!(
                 "unknown session action '{other}'. usage: session <export|import> ..."
+            )),
+        }
+    }
+
+    fn cmd_settings(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        let sub = command.arg(0).unwrap_or("get");
+        match sub {
+            "get" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let custom = self.custom_instructions();
+                let shortcuts = Core::shortcuts();
+                let text = format!(
+                    "custom_instructions: {}\nshortcuts: {}",
+                    if custom.trim().is_empty() {
+                        "(empty)".to_string()
+                    } else {
+                        custom.clone()
+                    },
+                    shortcuts.len()
+                );
+                CommandResponse::ok_data(
+                    text,
+                    json!({
+                        "custom_instructions": custom,
+                        "shortcuts": shortcuts,
+                    }),
+                )
+            }
+            "shortcuts" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let shortcuts = Core::shortcuts();
+                let mut text = String::new();
+                for (index, item) in shortcuts.iter().enumerate() {
+                    if index > 0 {
+                        text.push('\n');
+                    }
+                    text.push_str(&format!(
+                        "{}: {}",
+                        item["keys"].as_str().unwrap_or(""),
+                        item["action"].as_str().unwrap_or("")
+                    ));
+                }
+                CommandResponse::ok_data(text, json!({"shortcuts": shortcuts}))
+            }
+            "set" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(key) = command.arg(1) else {
+                    return missing_arg("settings set custom_instructions <text>");
+                };
+                if key != "custom_instructions" {
+                    return CommandResponse::err(format!(
+                        "unknown setting '{key}': supported settings: custom_instructions"
+                    ));
+                }
+                if command.args.len() < 3 && !command.flag_bool("clear") {
+                    return missing_arg("settings set custom_instructions <text> (or --clear)");
+                }
+                let value = if command.flag_bool("clear") {
+                    String::new()
+                } else {
+                    command.args[2..].join(" ")
+                };
+                match self.set_custom_instructions(&value) {
+                    Ok(saved) => CommandResponse::ok_data(
+                        format!(
+                            "custom_instructions saved ({} chars)",
+                            saved.chars().count()
+                        ),
+                        json!({
+                            "key": "custom_instructions",
+                            "custom_instructions": saved,
+                            "length": saved.chars().count(),
+                        }),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            other => CommandResponse::err(format!(
+                "unknown settings action '{other}'. usage: settings <get|set|shortcuts> ..."
             )),
         }
     }

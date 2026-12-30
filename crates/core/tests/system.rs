@@ -2022,3 +2022,79 @@ fn sessions_export_and_import_json_round_trip() {
         events.output
     );
 }
+
+#[test]
+fn settings_store_custom_instructions_and_shortcuts() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+
+    let get = core.execute_line(&ctx, "settings get");
+    assert!(get.ok, "{}", get.output);
+    assert_eq!(get.data["custom_instructions"], "");
+    let shortcuts = get.data["shortcuts"].as_array().unwrap();
+    assert!(shortcuts.len() >= 4, "{shortcuts:?}");
+    assert!(
+        shortcuts
+            .iter()
+            .any(|item| item["keys"].as_str().unwrap_or("").contains("Ctrl/Cmd+K"))
+    );
+    let list = core.execute_line(&ctx, "settings shortcuts");
+    assert!(list.ok, "{}", list.output);
+    assert!(
+        list.output.contains("Open command palette"),
+        "{}",
+        list.output
+    );
+
+    let save = core.execute_line(
+        &ctx,
+        "settings set custom_instructions Always answer briefly in Thai",
+    );
+    assert!(save.ok, "{}", save.output);
+    assert_eq!(
+        save.data["custom_instructions"],
+        "Always answer briefly in Thai"
+    );
+    let get = core.execute_line(&ctx, "settings get");
+    assert_eq!(
+        get.data["custom_instructions"],
+        "Always answer briefly in Thai"
+    );
+    let events = core.execute_line(&ctx, "events --limit=20");
+    assert!(
+        events.output.contains("settings_updated"),
+        "{}",
+        events.output
+    );
+    let unknown = core.execute_line(&ctx, "settings set unknown_key value");
+    assert!(!unknown.ok);
+    assert!(
+        unknown.output.contains("unknown setting"),
+        "{}",
+        unknown.output
+    );
+    let too_long = core.execute_line(
+        &ctx,
+        &format!("settings set custom_instructions {}", "x".repeat(4001)),
+    );
+    assert!(!too_long.ok);
+    assert!(too_long.output.contains("too long"), "{}", too_long.output);
+    assert!(
+        !core
+            .execute_line(&ctx, "settings set custom_instructions")
+            .ok
+    );
+
+    core.shutdown().unwrap();
+    drop(core);
+    let reopened = Core::bootstrap(test_config(dir.path())).unwrap();
+    reopened.initialize().unwrap();
+    let persisted = reopened.execute_line(&ctx, "settings get");
+    assert_eq!(
+        persisted.data["custom_instructions"],
+        "Always answer briefly in Thai"
+    );
+    reopened.shutdown().unwrap();
+}

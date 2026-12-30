@@ -54,6 +54,7 @@ pub enum EventKind {
     WorktreeRemoved,
     SkillUpdated,
     PluginUpdated,
+    SettingsUpdated,
 }
 
 impl EventKind {
@@ -97,6 +98,7 @@ impl EventKind {
             EventKind::WorktreeRemoved => "worktree_removed",
             EventKind::SkillUpdated => "skill_updated",
             EventKind::PluginUpdated => "plugin_updated",
+            EventKind::SettingsUpdated => "settings_updated",
         }
     }
 }

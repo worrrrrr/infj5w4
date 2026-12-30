@@ -961,6 +961,49 @@ impl Core {
         let _ = self.inner.storage.put_kv(key, value);
     }
 
+    /// User custom instructions injected into AI chat system prompts.
+    pub fn custom_instructions(&self) -> String {
+        self.get_state("user_settings")
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|value| {
+                value
+                    .get("custom_instructions")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_default()
+    }
+
+    /// Save user custom instructions (max 4000 chars; empty string clears).
+    pub fn set_custom_instructions(&self, text: &str) -> Result<String, String> {
+        let length = text.chars().count();
+        if length > 4000 {
+            return Err(format!(
+                "custom_instructions is too long ({length} chars, maximum 4000)"
+            ));
+        }
+        let stored = text.to_string();
+        let payload = json!({"custom_instructions": stored});
+        self.set_state("user_settings", &payload.to_string());
+        self.publish_event(
+            EventKind::SettingsUpdated,
+            json!({"key": "custom_instructions", "length": length}),
+        );
+        Ok(stored)
+    }
+
+    /// Keyboard shortcuts shown on the Settings page.
+    pub fn shortcuts() -> Vec<Value> {
+        vec![
+            json!({"keys": "Ctrl/Cmd+K", "action": "Open command palette"}),
+            json!({"keys": "Enter", "action": "Send workspace message"}),
+            json!({"keys": "Shift+Enter", "action": "New line in composer"}),
+            json!({"keys": "Esc", "action": "Close menu or dialog"}),
+            json!({"keys": "↑ / ↓", "action": "Terminal command history"}),
+            json!({"keys": "Ctrl/Cmd+C", "action": "Copy selected text"}),
+        ]
+    }
+
     fn persist_worktrees(&self, list: &[worktrees::WorktreeRecord]) {
         if let Ok(raw) = serde_json::to_string(list) {
             let _ = self.inner.storage.put_kv("worktrees", &raw);

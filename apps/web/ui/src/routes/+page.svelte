@@ -60,6 +60,7 @@
 	import PluginsPanel from '#lib/components/PluginsPanel.svelte';
 	import ReadingPanel from '#lib/components/ReadingPanel.svelte';
 	import SessionsPanel from '#lib/components/SessionsPanel.svelte';
+	import SettingsPanel from '#lib/components/SettingsPanel.svelte';
 	import SubagentsPanel from '#lib/components/SubagentsPanel.svelte';
 	import TerminalPanel from '#lib/components/TerminalPanel.svelte';
 	import WorktreesPanel from '#lib/components/WorktreesPanel.svelte';
@@ -817,7 +818,7 @@
 				<button type="button" class="rail-util" title="Help" aria-label="Help" onclick={() => (tab = 'command')}>
 					?
 				</button>
-				<button type="button" class="rail-util" title="Settings" aria-label="Settings" onclick={() => (tab = 'overview')}>
+				<button type="button" class="rail-util" title="Settings" aria-label="Settings" onclick={() => (tab = 'settings')}>
 					⚙
 				</button>
 			</div>
@@ -897,6 +898,9 @@
 			onrecheck={() => void refreshHealth().then(() => (notice = 'Health re-checked.'))}
 			onusecommand={useCommand}
 		/>
+	</TabsPanel>
+	<TabsPanel value="settings">
+		<SettingsPanel status={status} onrefresh={() => refreshAll(true)} />
 	</TabsPanel>
 	<TabsPanel value="reading">
 		<ReadingPanel onrefresh={() => refreshAll(true)} />

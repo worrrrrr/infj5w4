@@ -1,5 +1,7 @@
 import type { RunReport, SystemEvent, Task, WorStatus } from './api';
 
+export type ShortcutItem = { keys: string; action: string };
+
 export type TabId =
 	| 'workspace'
 	| 'reading'
@@ -8,7 +10,8 @@ export type TabId =
 	| 'capabilities'
 	| 'backends'
 	| 'events'
-	| 'overview';
+	| 'overview'
+	| 'settings';
 
 export const TABS: { id: TabId; label: string }[] = [
 	{ id: 'workspace', label: 'Workspace' },
@@ -18,7 +21,8 @@ export const TABS: { id: TabId; label: string }[] = [
 	{ id: 'capabilities', label: 'Capabilities' },
 	{ id: 'backends', label: 'Backends' },
 	{ id: 'events', label: 'Events' },
-	{ id: 'overview', label: 'Overview' }
+	{ id: 'overview', label: 'Overview' },
+	{ id: 'settings', label: 'Settings' }
 ];
 
 export const TAB_ICONS: Record<TabId, string> = {
@@ -37,7 +41,9 @@ export const TAB_ICONS: Record<TabId, string> = {
 	events:
 		'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2-7 4 14 2-7h6"/></svg>',
 	overview:
-		'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/></svg>'
+		'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/></svg>',
+	settings:
+		'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>'
 };
 
 export type ThemeId = 'ocean' | 'violet' | 'emerald' | 'sunset';

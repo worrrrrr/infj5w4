@@ -1049,3 +1049,71 @@ fn agent_teams_run_members_and_aggregate_results() {
     let fresh = wor_agent::AgentRuntime::new(&core);
     assert_eq!(fresh.list_teams().unwrap().len(), 3);
 }
+
+#[test]
+fn custom_instructions_are_injected_into_chat_system_prompt() {
+    let (core, _agent, _dir) = setup();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).unwrap();
+        let mut content_length = 0usize;
+        loop {
+            let mut header = String::new();
+            if reader.read_line(&mut header).unwrap() == 0 {
+                break;
+            }
+            let trimmed = header.trim_end();
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = trimmed.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                content_length = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0u8; content_length];
+        reader.read_exact(&mut body).unwrap();
+        let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let system = request["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(request["messages"][0]["role"], "system");
+        assert!(
+            system.contains("Always answer with the word WOR42"),
+            "custom instructions missing from system prompt: {system}"
+        );
+        let response_body = serde_json::json!({
+            "choices": [{"message": {"role": "assistant", "content": "WOR42"}}]
+        })
+        .to_string();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            response_body.len(),
+            response_body
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+    });
+    core.set_config_value("ai.base_url", &format!("http://{addr}/v1/chat/completions"))
+        .unwrap();
+    core.set_config_value("ai.model", "custom-model").unwrap();
+    core.set_config_value("ai.api_key_env", "PATH").unwrap();
+    core.set_config_value("ai.enabled", "true").unwrap();
+    let saved = run_line(
+        &core,
+        "settings set custom_instructions Always answer with the word WOR42",
+    );
+    assert!(saved.ok, "{}", saved.output);
+    let chat = run_line(&core, "chat hello --session=custom-instr");
+    server.join().unwrap();
+    assert!(chat.ok, "{}", chat.output);
+    assert_eq!(chat.output, "WOR42");
+}

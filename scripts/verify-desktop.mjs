@@ -891,6 +891,45 @@ async function runUiTests(desktopUrl) {
       importSessionId
     );
 
+    // 4e. Settings page: custom instructions save, real AI config values, shortcuts.
+    await clickByText('.rail', '[role="tab"]', 'Settings');
+    await waitFor(`Boolean(document.querySelector('[aria-label="Custom instructions"]'))`, 'Settings tab');
+    const settingsConfig = await waitFor(
+      `(() => {
+        const model = document.querySelector('[aria-label="AI model"]')?.value || '';
+        const base = document.querySelector('[aria-label="AI base URL"]')?.value || '';
+        return model === 'ui-verify-model' && base.includes('/v1/chat/completions') ? { model, base } : false;
+      })()`,
+      'Settings loaded AI config from config show',
+      15000
+    );
+    check(
+      'headless UI: Settings page shows AI config loaded from the real config',
+      settingsConfig?.model === 'ui-verify-model',
+      `model=${settingsConfig?.model}`
+    );
+    await fill('[aria-label="Custom instructions"]', 'Always answer in Thai (UI settings test)');
+    await sleep(120);
+    await click('[aria-label="Save custom instructions"]');
+    const settingsSaved = await waitFor(
+      `(() => {
+        const text = document.querySelector('.main-scroll')?.innerText || '';
+        return text.includes('บันทึกแล้ว') && text.includes('system prompt') ? true : false;
+      })()`,
+      'custom instructions saved notice',
+      15000
+    );
+    const shortcutInfo = await evaluate(
+      `({ rows: document.querySelectorAll('.shortcut-row').length, text: document.querySelector('.shortcut-list')?.innerText || '' })`
+    );
+    check(
+      'headless UI: Settings page saves custom instructions and lists keyboard shortcuts',
+      settingsSaved === true &&
+        shortcutInfo.rows >= 4 &&
+        shortcutInfo.text.includes('Ctrl/Cmd+K'),
+      `rows=${shortcutInfo.rows}`
+    );
+
     // 5. Reading tab computes the combined 4-system reading.
     await clickByText('.rail', '[role="tab"]', 'Reading');
     await waitFor(`Boolean(document.querySelector('.reading-form'))`, 'Reading tab');

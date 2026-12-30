@@ -446,10 +446,15 @@ impl AgentRuntime {
         let recent = core
             .context()
             .recent(session, config.ai.session_window.max(1));
-        let system = format!(
+        let mut system = format!(
             "You are WOR, a helpful AI assistant inside the WOR workspace. Answer in the user's language. Be concise, accurate and useful. Today (UTC): {}. This is a plain text conversation: answer directly and do not call tools, functions or emit tool-call syntax.",
             today_utc()
         );
+        let custom_instructions = core.custom_instructions();
+        if !custom_instructions.trim().is_empty() {
+            system.push_str("\n\nUser custom instructions (follow these):\n");
+            system.push_str(custom_instructions.trim());
+        }
         let mut messages: Vec<(String, String)> = vec![("system".to_string(), system)];
         for item in recent {
             let role = match item.role {

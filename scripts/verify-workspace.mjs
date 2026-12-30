@@ -827,6 +827,61 @@ async function main() {
       badImportId.output
     );
 
+    // Settings: custom instructions + keyboard shortcuts persisted via settings command.
+    const settingsGet = await command('settings get');
+    check(
+      'settings get returns defaults and keyboard shortcuts',
+      settingsGet.ok &&
+        settingsGet.data?.custom_instructions === '' &&
+        settingsGet.data?.shortcuts?.length >= 4 &&
+        settingsGet.data?.shortcuts?.some((item) => String(item.keys).includes('Ctrl/Cmd+K')),
+      settingsGet.output
+    );
+    const shortcutsList = await command('settings shortcuts');
+    check(
+      'settings shortcuts lists command palette and composer shortcuts',
+      shortcutsList.ok &&
+        shortcutsList.data?.shortcuts?.some((item) =>
+          String(item.action).includes('Send workspace message')
+        ),
+      shortcutsList.output.split('\n').slice(0, 2).join(' | ')
+    );
+    const settingsSave = await command(
+      'settings set custom_instructions Always answer briefly in Thai'
+    );
+    check(
+      'settings set saves custom instructions',
+      settingsSave.ok &&
+        settingsSave.data?.custom_instructions === 'Always answer briefly in Thai' &&
+        settingsSave.data?.length === 29,
+      settingsSave.output
+    );
+    const settingsReadBack = await command('settings get');
+    check(
+      'settings get reflects the saved custom instructions',
+      settingsReadBack.ok &&
+        settingsReadBack.data?.custom_instructions === 'Always answer briefly in Thai',
+      settingsReadBack.output.split('\n')[0]
+    );
+    const settingsEvents = await command('events --limit=30');
+    check(
+      'settings_updated events are emitted',
+      settingsEvents.ok && settingsEvents.output.includes('settings_updated'),
+      'event present'
+    );
+    const settingsUnknown = await command('settings set unknown_key value');
+    check(
+      'settings set rejects unknown keys',
+      !settingsUnknown.ok && /unknown setting/.test(settingsUnknown.output),
+      settingsUnknown.output
+    );
+    const settingsClear = await command('settings set custom_instructions --clear');
+    check(
+      'settings set --clear empties custom instructions',
+      settingsClear.ok && settingsClear.data?.custom_instructions === '',
+      settingsClear.output
+    );
+
     // Files backend: real list/read/write confined to a workspace root.
     const workspaceWrite = await command(
       `run files.write ${JSON.stringify(JSON.stringify({ root: dataDir, path: 'notes/verify.txt', content: 'hello files' }))}`
