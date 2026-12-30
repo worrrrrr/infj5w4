@@ -7,7 +7,7 @@
 //! the startup path on machines without a display.
 
 pub mod workspace;
-pub use workspace::{run_workspace, workspace_report};
+pub use workspace::{run_workspace, serve_workspace, workspace_report};
 
 use std::time::{Duration, Instant};
 use wor_agent::{AgentRuntime, RunReport};

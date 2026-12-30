@@ -90,16 +90,45 @@ pub fn start_workspace_server(
     core: &Arc<Core>,
     explicit_ui: Option<PathBuf>,
 ) -> Result<(ServerHandle, SocketAddr, PathBuf), String> {
+    start_workspace_server_on(core, explicit_ui, "127.0.0.1:0")
+}
+
+/// Like [`start_workspace_server`] with an explicit bind address.
+pub fn start_workspace_server_on(
+    core: &Arc<Core>,
+    explicit_ui: Option<PathBuf>,
+    bind: &str,
+) -> Result<(ServerHandle, SocketAddr, PathBuf), String> {
     let ui_dir = resolve_ui_dir(explicit_ui).ok_or_else(|| {
         "web UI build not found: run `npm run build` in apps/web/ui or set WOR_STATIC_DIR"
             .to_string()
     })?;
     let api = system_api(core.as_ref());
-    let config = HttpConfig::new("127.0.0.1:0").with_static_dir(ui_dir.clone());
+    let config = HttpConfig::new(bind).with_static_dir(ui_dir.clone());
     let handle = http::spawn(api, config)
         .map_err(|e| format!("failed to start workspace HTTP server: {e}"))?;
     let addr = handle.local_addr();
     Ok((handle, addr, ui_dir))
+}
+
+/// Run the desktop workspace server without opening a window. Used for
+/// headless UI tests and debugging; blocks until the process is terminated.
+pub fn serve_workspace(
+    core: Arc<Core>,
+    explicit_ui: Option<PathBuf>,
+    bind: &str,
+) -> Result<(), String> {
+    let (_server, addr, ui_dir) = start_workspace_server_on(&core, explicit_ui, bind)?;
+    let url = format!("http://{addr}/");
+    println!(
+        "WOR desktop workspace server listening on {url} (ui {})",
+        ui_dir.display()
+    );
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    eprintln!("WOR desktop workspace server (headless) at {url}");
+    loop {
+        std::thread::park();
+    }
 }
 
 /// Headless check that the desktop workspace server serves the built UI and

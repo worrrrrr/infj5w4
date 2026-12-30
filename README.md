@@ -117,7 +117,8 @@ Options:
 - `--data-dir <path>` / `--config <path>` — same data/config as other frontends (default: shared WOR data directory).
 - `--static-dir <path>` — serve a specific built UI directory instead of `apps/web/ui/build`.
 - `--egui` — use the legacy egui interface (Overview, Reading, Backends, Capabilities, Tasks, Events, Command, Agent) if the WebView runtime is unavailable.
-- `--check-workspace` — headless check of the desktop shell: starts the embedded server and verifies `GET /` returns the built UI and `/api/status` returns WOR status (supports `--json`).
+- `--check-workspace` — headless check of the desktop shell: starts the embedded server and verifies `GET /` returns the built UI and `/api/status` returns WOR status (supports `--json`). Never opens a window.
+- `--serve-workspace [--addr 127.0.0.1:PORT]` — run the same embedded workspace server headlessly (prints the URL, blocks) for UI tests/debugging. Never opens a window.
 
 Headless startup checks (no window or display server required):
 
@@ -126,11 +127,12 @@ cargo run -p wor-desktop --bin wor-desktop -- --check --json
 cargo run -p wor-desktop --bin wor-desktop -- --check-workspace --json
 ```
 
-Neither `--check` nor `--check-workspace` creates a window or WebView. The automated desktop headless checker spawns both modes and verifies the embedded server + built UI + custom `--static-dir` without popping up anything:
+Neither `--check`, `--check-workspace` nor `--serve-workspace` creates a window or WebView. The automated desktop headless checker verifies the embedded server + built UI + custom `--static-dir`, then starts `--serve-workspace` and drives the built workspace UI through a **headless Edge/Chrome (CDP)** browser: Build-mode chat (`succeeded: 42`), Plan review approve (`succeeded: 4`), Automations add/tick/remove, Files list + open `README.md`, and Reading (4 sections) — no visible window opens:
 
 ```sh
 cargo build -p wor-desktop
 node scripts/verify-desktop.mjs
+# ALL 13 DESKTOP HEADLESS CHECKS PASSED (no window opened)
 ```
 
 ## Built-in capabilities
@@ -287,11 +289,12 @@ cargo build -p wor-web --bin wor-server
 node scripts/verify-workspace.mjs
 ```
 
-Headless desktop checker (never opens a window):
+Headless desktop checker (never opens a window; also drives the real workspace UI in headless Edge/Chrome via CDP):
 
 ```sh
 cargo build -p wor-desktop
 node scripts/verify-desktop.mjs
+# ALL 13 DESKTOP HEADLESS CHECKS PASSED (no window opened)
 ```
 
 See `docs/FEATURES.md` for the reference-app reverse-engineering notes and feature checklist.

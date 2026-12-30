@@ -1,11 +1,21 @@
 #!/usr/bin/env node
-// Headless verification of the WOR desktop shell. Never creates a window:
-// runs `wor-desktop --check-workspace` / `--check` which exercise the same
-// embedded server + built UI + core paths used by the GUI, then exit.
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+// Headless verification of the WOR desktop shell. Never opens a visible
+// window: CLI checks run `wor-desktop --check*`, then `--serve-workspace`
+// starts the exact same embedded API + static server used by the WebView
+// window and a headless Chromium/Edge (CDP) drives real DOM interactions
+// against the built workspace UI (chat, plan review, automations, files,
+// reading).
+import { spawn, spawnSync } from 'node:child_process';
+import {
+  mkdtempSync,
+  rmSync,
+  existsSync,
+  mkdirSync,
+  writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import net from 'node:net';
 
 const root = resolve(import.meta.dirname, '..');
 const desktopBin = resolve(
@@ -14,6 +24,31 @@ const desktopBin = resolve(
   process.platform === 'win32' ? 'wor-desktop.exe' : 'wor-desktop'
 );
 const uiDir = resolve(root, 'apps/web/ui/build');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function findBrowser() {
+  const candidates = [
+    process.env.WOR_BROWSER_PATH,
+    process.platform === 'win32' && 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    process.platform === 'win32' && 'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+    process.platform === 'win32' && 'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    process.platform === 'win32' && 'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+    process.platform === 'darwin' && '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    process.platform === 'linux' && '/usr/bin/google-chrome',
+    process.platform === 'linux' && '/usr/bin/chromium'
+  ].filter(Boolean);
+  return candidates.find((candidate) => existsSync(candidate)) ?? null;
+}
+
+const freePort = () =>
+  new Promise((resolvePort, reject) => {
+    const server = net.createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolvePort(port));
+    });
+  });
 
 if (!existsSync(desktopBin)) {
   console.error(`Missing ${desktopBin}; run: cargo build -p wor-desktop`);
@@ -37,10 +72,361 @@ const run = (args) => {
     encoding: 'utf8',
     env: { ...process.env, WOR_STATIC_DIR: '', WOR_CONFIG: '', WOR_DATA_DIR: '' }
   });
-  return { status: result.status, stdout: (result.stdout || '').trim(), stderr: (result.stderr || '').trim() };
+  return {
+    status: result.status,
+    stdout: (result.stdout || '').trim(),
+    stderr: (result.stderr || '').trim()
+  };
 };
 
+/** Start `wor-desktop --serve-workspace` and resolve its printed URL. */
+function startWorkspaceServer(dataDir) {
+  return new Promise((resolveStart, rejectStart) => {
+    const child = spawn(
+      desktopBin,
+      ['--serve-workspace', '--addr', '127.0.0.1:0', '--data-dir', dataDir, '--static-dir', uiDir],
+      { cwd: root, env: { ...process.env, WOR_STATIC_DIR: '' }, stdio: ['ignore', 'pipe', 'pipe'] }
+    );
+    let out = '';
+    let err = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        rejectStart(new Error(`workspace server did not print URL: ${out} ${err}`));
+      }
+    }, 10000);
+    child.stdout.on('data', (chunk) => {
+      out += chunk.toString();
+      const match = out.match(/listening on (http:\/\/\S+)/);
+      if (match && !settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolveStart({ child, url: match[1] });
+      }
+    });
+    child.stderr.on('data', (chunk) => (err += chunk.toString()));
+    child.on('exit', (code) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        rejectStart(new Error(`workspace server exited early (${code}): ${err}`));
+      }
+    });
+  });
+}
+
+/** Minimal Chrome DevTools Protocol client over Node's built-in WebSocket. */
+async function connectCdp(port) {
+  let page = null;
+  for (let i = 0; i < 60; i += 1) {
+    try {
+      const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json());
+      page = targets.find((target) => target.type === 'page' && target.webSocketDebuggerUrl);
+      if (page) break;
+    } catch {
+      // browser still starting
+    }
+    await sleep(150);
+  }
+  if (!page) throw new Error('headless browser did not expose a CDP page target');
+  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((resolveOpen, rejectOpen) => {
+    ws.addEventListener('open', resolveOpen, { once: true });
+    ws.addEventListener('error', () => rejectOpen(new Error('CDP websocket failed')), { once: true });
+  });
+  let nextId = 0;
+  const pending = new Map();
+  const pageErrors = [];
+  ws.addEventListener('message', (event) => {
+    const message = JSON.parse(typeof event.data === 'string' ? event.data : String(event.data));
+    if (message.id && pending.has(message.id)) {
+      const { resolveCall, rejectCall } = pending.get(message.id);
+      pending.delete(message.id);
+      if (message.error) rejectCall(new Error(JSON.stringify(message.error)));
+      else resolveCall(message.result);
+      return;
+    }
+    if (message.method === 'Runtime.exceptionThrown') {
+      const details = message.params?.exceptionDetails;
+      pageErrors.push(details?.exception?.description || details?.text || 'exception');
+    }
+    if (message.method === 'Log.entryAdded' && message.params?.entry?.level === 'error') {
+      const entry = message.params.entry;
+      const text = `${entry.text || ''} ${entry.url || ''}`.trim();
+      if (!/favicon/i.test(text)) pageErrors.push(text);
+    }
+  });
+  const send = (method, params = {}) =>
+    new Promise((resolveCall, rejectCall) => {
+      const id = ++nextId;
+      pending.set(id, { resolveCall, rejectCall });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+  const evaluate = async (expression) => {
+    const result = await send('Runtime.evaluate', {
+      expression,
+      awaitPromise: true,
+      returnByValue: true
+    });
+    if (result.exceptionDetails) {
+      throw new Error(
+        result.exceptionDetails.exception?.description ||
+          result.exceptionDetails.text ||
+          'evaluation failed'
+      );
+    }
+    return result.result?.value;
+  };
+  await send('Page.enable');
+  await send('Runtime.enable');
+  await send('Log.enable');
+  return { ws, send, evaluate, pageErrors };
+}
+
+async function runUiTests(desktopUrl) {
+  const browserPath = findBrowser();
+  if (!browserPath) {
+    console.log('SKIP  headless browser UI checks (no Edge/Chrome found; set WOR_BROWSER_PATH)');
+    return false;
+  }
+  const cdpPort = await freePort();
+  const profileDir = mkdtempSync(join(tmpdir(), 'wor-desktop-profile-'));
+  const browser = spawn(
+    browserPath,
+    [
+      '--headless=new',
+      `--remote-debugging-port=${cdpPort}`,
+      `--user-data-dir=${profileDir}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-gpu',
+      '--disable-extensions',
+      '--window-size=1440,900',
+      'about:blank'
+    ],
+    { stdio: 'ignore' }
+  );
+  let cdp = null;
+  try {
+    cdp = await connectCdp(cdpPort);
+    const { evaluate } = cdp;
+    const waitFor = async (expression, label, timeout = 20000) => {
+      const deadline = Date.now() + timeout;
+      let last = '';
+      while (Date.now() < deadline) {
+        try {
+          const value = await evaluate(expression);
+          if (value) return value;
+          last = JSON.stringify(value);
+        } catch (err) {
+          last = String(err.message).slice(0, 200);
+        }
+        await sleep(200);
+      }
+      throw new Error(`timeout waiting for ${label} (last=${last})`);
+    };
+    const fill = (selector, value) =>
+      evaluate(`(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el) return false;
+        const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const set = Object.getOwnPropertyDescriptor(proto, 'value').set;
+        set.call(el, ${JSON.stringify(value)});
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()`);
+    const setSelect = (selector, value) =>
+      evaluate(`(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el) return false;
+        const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+        set.call(el, ${JSON.stringify(value)});
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()`);
+    const clickByText = (scope, selector, text) =>
+      evaluate(`(() => {
+        const root = document.querySelector(${JSON.stringify(scope)}) || document;
+        const el = Array.from(root.querySelectorAll(${JSON.stringify(selector)})).find((node) =>
+          (node.textContent || '').trim().includes(${JSON.stringify(text)})
+        );
+        if (!el) return false;
+        el.click();
+        return true;
+      })()`);
+    const click = (selector) =>
+      evaluate(`(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el) return false;
+        el.click();
+        return true;
+      })()`);
+    const sendChat = async (text) => {
+      await fill('#workspace-input', text);
+      await sleep(120);
+      await evaluate(`(() => {
+        const button = document.querySelector('button[aria-label="ส่งข้อความ"]');
+        if (!button || button.disabled) return false;
+        button.click();
+        return true;
+      })()`);
+    };
+
+    await cdp.send('Page.navigate', { url: desktopUrl });
+    const loaded = await waitFor(
+      `document.readyState === 'complete' &&
+       Boolean(document.querySelector('select[aria-label="Mode"]')) &&
+       document.body.innerText.includes('4/4 healthy')`,
+      'workspace UI to load from the desktop server'
+    );
+    check(
+      'headless UI: workspace loads from the desktop-embedded server',
+      loaded === true,
+      `${desktopUrl} title="${await evaluate('document.title')}"`
+    );
+
+    // 1. Build mode chat executes a real task through the embedded API.
+    await setSelect('select[aria-label="Mode"]', 'build');
+    await sendChat('calculate 6*7');
+    const built = await waitFor(
+      `document.querySelector('.chat-messages')?.innerText.includes('succeeded: 42')`,
+      'Build mode math result'
+    );
+    check('headless UI: Build mode chat executes a tool (succeeded: 42)', built === true);
+
+    // 2. Plan review card -> approve -> executes.
+    await click('button[aria-label="เมนูคำสั่ง"]');
+    await waitFor(`Boolean(document.querySelector('[role="menuitem"]'))`, 'composer menu');
+    await clickByText('body', '[role="menuitem"]', 'New chat');
+    await setSelect('select[aria-label="Mode"]', 'plan');
+    await sendChat('calculate 2+2');
+    await waitFor(
+      `Boolean(document.querySelector('.plan-approve')) &&
+       document.querySelector('.chat-plan')?.innerText.includes('รอตรวจสอบ')`,
+      'plan review card'
+    );
+    await click('.plan-approve');
+    const planApproved = await waitFor(
+      `(() => {
+        const text = document.querySelector('.chat-messages')?.innerText || '';
+        const meta = Array.from(document.querySelectorAll('.chat-plan-meta')).map((e) => e.innerText).join('|');
+        return text.includes('succeeded: 4') && meta.includes('อนุมัติแล้ว');
+      })()`,
+      'approved plan execution'
+    );
+    check('headless UI: Plan mode review card approves and executes (succeeded: 4)', planApproved === true);
+
+    // 3. Automations tab: add a 1s recurring schedule, wait for ticker output, remove it.
+    await clickByText('.context-panel', '[role="tab"]', 'Automations');
+    await waitFor(`Boolean(document.querySelector('[aria-label="Automation name"]'))`, 'Automations tab');
+    await fill('[aria-label="Automation name"]', 'e2e-check');
+    await fill('[aria-label="Automation command"]', 'run math.evaluate expression=6*7');
+    await fill('[aria-label="Seconds"]', '1');
+    await sleep(100);
+    await clickByText('body', 'button', 'Add');
+    await waitFor(
+      `Array.from(document.querySelectorAll('.schedule-item')).some((item) => item.innerText.includes('e2e-check'))`,
+      'schedule item to be added'
+    );
+    let scheduled = false;
+    try {
+      scheduled = await waitFor(
+        `(() => {
+          const item = Array.from(document.querySelectorAll('.schedule-item')).find((node) => node.innerText.includes('e2e-check'));
+          if (!item) return false;
+          return item.innerText.includes('42') && Boolean(item.querySelector('.badge-good'));
+        })()`,
+        'automation ticker to run the schedule and show output 42',
+        15000
+      );
+    } catch (err) {
+      const debug = await evaluate(
+        `({ items: Array.from(document.querySelectorAll('.schedule-item')).map((i) => i.innerText), errors: Array.from(document.querySelectorAll('.files-error')).map((e) => e.innerText) })`
+      );
+      throw new Error(`${err.message} debug=${JSON.stringify(debug)}`);
+    }
+    check('headless UI: Automations tab adds, ticks (output 42) and shows ok', scheduled === true);
+    await evaluate(`(() => {
+      const item = Array.from(document.querySelectorAll('.schedule-item')).find((node) => node.innerText.includes('e2e-check'));
+      const button = item && Array.from(item.querySelectorAll('button')).find((node) => node.textContent.trim() === 'Remove');
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`);
+    const removed = await waitFor(
+      `!Array.from(document.querySelectorAll('.schedule-item')).some((item) => item.innerText.includes('e2e-check'))`,
+      'automation removal'
+    );
+    check('headless UI: Automations tab removes the schedule', removed === true);
+
+    // 4. Files tab lists the workspace and opens a real file.
+    await clickByText('.context-panel', '[role="tab"]', 'Files');
+    await waitFor(`document.querySelectorAll('.file-item').length > 0`, 'Files list');
+    const fileNames = await evaluate(
+      `Array.from(document.querySelectorAll('.file-item .file-name')).map((e) => e.textContent)`
+    );
+    check(
+      'headless UI: Files tab lists workspace entries',
+      Array.isArray(fileNames) && fileNames.some((name) => ['README.md', 'crates', 'docs'].includes(name)),
+      fileNames.slice(0, 6).join(', ')
+    );
+    await clickByText('body', '.file-item', 'README.md');
+    const editor = await waitFor(
+      `(() => { const editor = document.querySelector('.file-editor'); return editor && editor.value.length > 20 ? editor.value.slice(0, 60) : false; })()`,
+      'README.md preview'
+    );
+    check('headless UI: Files tab opens README.md in the editor', String(editor).includes('# WOR'), String(editor).replace(/\n/g, ' '));
+
+    // 5. Reading tab computes the combined 4-system reading.
+    await clickByText('.rail', '[role="tab"]', 'Reading');
+    await waitFor(`Boolean(document.querySelector('.reading-form'))`, 'Reading tab');
+    await click('.reading-form button[type="submit"]');
+    const reading = await waitFor(
+      `(() => {
+        const hero = document.querySelector('.reading-hero');
+        const sections = document.querySelectorAll('.reading-section').length;
+        return Boolean(hero) && sections === 4;
+      })()`,
+      'Reading result with 4 sections',
+      25000
+    );
+    const readingHeadline = await evaluate(
+      `document.querySelector('.reading-hero h2')?.textContent || ''`
+    );
+    check(
+      'headless UI: Reading tab computes BaZi/Vedic/Western/Human Design (4 sections)',
+      reading === true,
+      String(readingHeadline)
+    );
+
+    await sleep(300);
+    const errors = cdp.pageErrors.slice();
+    check('headless UI: no uncaught page exceptions or console errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    return true;
+  } finally {
+    try {
+      cdp?.ws.close();
+    } catch {
+      // ignore
+    }
+    try {
+      browser.kill();
+    } catch {
+      // ignore
+    }
+    await sleep(300);
+    try {
+      rmSync(profileDir, { recursive: true, force: true });
+    } catch {
+      // best effort cleanup (browser may still be exiting)
+    }
+  }
+}
+
 const dataDir = mkdtempSync(join(tmpdir(), 'wor-desktop-verify-'));
+let serverChild = null;
 try {
   const ws = run(['--check-workspace', '--json', '--data-dir', dataDir, '--static-dir', uiDir]);
   let parsed = null;
@@ -82,11 +468,25 @@ try {
     custom.stdout
   );
 
-  console.log(`\nALL ${steps.length} DESKTOP HEADLESS CHECKS PASSED (no window opened)`);
+  // Headless UI end-to-end against the same server used by the WebView shell.
+  const started = await startWorkspaceServer(dataDir);
+  serverChild = started.child;
+  const uiRan = await runUiTests(started.url);
+  console.log(
+    uiRan
+      ? `\nALL ${steps.length} DESKTOP HEADLESS CHECKS PASSED (no window opened)`
+      : `\nALL ${steps.length} DESKTOP SHELL CHECKS PASSED (UI browser checks skipped)`
+  );
 } catch (err) {
   console.error('\nDESKTOP VERIFY FAILED:', err.message);
   process.exitCode = 1;
 } finally {
+  try {
+    serverChild?.kill();
+  } catch {
+    // ignore
+  }
+  await sleep(300);
   try {
     rmSync(dataDir, { recursive: true, force: true });
   } catch {

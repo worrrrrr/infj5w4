@@ -17,6 +17,8 @@ struct Options {
     static_dir: Option<PathBuf>,
     check: bool,
     check_workspace: bool,
+    serve_workspace: bool,
+    addr: String,
     egui: bool,
     json: bool,
     help: bool,
@@ -24,7 +26,10 @@ struct Options {
 }
 
 fn parse_args(args: Vec<String>) -> Result<Options, String> {
-    let mut options = Options::default();
+    let mut options = Options {
+        addr: "127.0.0.1:0".to_string(),
+        ..Options::default()
+    };
     let mut index = 0;
     while index < args.len() {
         let arg = &args[index];
@@ -38,8 +43,10 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
             "--config" => options.config = Some(PathBuf::from(take("--config")?)),
             "--data-dir" => options.data_dir = Some(PathBuf::from(take("--data-dir")?)),
             "--static-dir" => options.static_dir = Some(PathBuf::from(take("--static-dir")?)),
+            "--addr" => options.addr = take("--addr")?,
             "--check" => options.check = true,
             "--check-workspace" => options.check_workspace = true,
+            "--serve-workspace" => options.serve_workspace = true,
             "--egui" => options.egui = true,
             "--json" => options.json = true,
             "-h" | "--help" => options.help = true,
@@ -51,6 +58,8 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
                     options.data_dir = Some(PathBuf::from(v));
                 } else if let Some(v) = other.strip_prefix("--static-dir=") {
                     options.static_dir = Some(PathBuf::from(v));
+                } else if let Some(v) = other.strip_prefix("--addr=") {
+                    options.addr = v.to_string();
                 } else {
                     return Err(format!("unknown argument '{other}' (try --help)"));
                 }
@@ -74,6 +83,8 @@ OPTIONS:
     --static-dir <path> Built web UI directory (default: apps/web/ui/build)
     --check             Run a headless core/agent check (no window) and exit
     --check-workspace   Headless check of the desktop workspace shell (server + UI) and exit
+    --serve-workspace   Run the embedded workspace server without a window (headless UI tests)
+    --addr <host:port>  Bind address for --serve-workspace (default 127.0.0.1:0 = ephemeral)
     --egui              Use the legacy egui interface instead of the workspace window
     --json              With --check/--check-workspace, print JSON
     -h, --help          Show this help
@@ -147,6 +158,18 @@ fn run() -> Result<i32, String> {
             println!("{summary}");
         }
         core.shutdown().map_err(|e| e.to_string())?;
+        return Ok(0);
+    }
+
+    if options.serve_workspace {
+        let result = wor_desktop::serve_workspace(
+            Arc::clone(&core),
+            options.static_dir.clone(),
+            &options.addr,
+        );
+        let shutdown = core.shutdown().map_err(|e| e.to_string());
+        result?;
+        shutdown?;
         return Ok(0);
     }
 
