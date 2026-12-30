@@ -27,10 +27,32 @@
 		truncated: boolean;
 	};
 	type GitCommitResult = { hash: string; short_hash: string; message: string; branch: string };
+	type GitCommit = {
+		hash: string;
+		short_hash: string;
+		author: string;
+		email: string;
+		date: string;
+		timestamp_ms: number;
+		refs: string[];
+		subject: string;
+	};
+	type GitBranch = {
+		name: string;
+		current: boolean;
+		upstream?: string | null;
+		head: string;
+		subject: string;
+	};
+	type GitBranches = { current: string; branches: GitBranch[] };
+	type GitCheckoutResult = { branch: string; previous: string; status: GitStatus };
 
 	let repoInput = $state('');
 	let status = $state<GitStatus | null>(null);
 	let diff = $state<GitDiff | null>(null);
+	let commits = $state<GitCommit[]>([]);
+	let branches = $state<GitBranch[]>([]);
+	let selectedBranch = $state('');
 	let selectedPath = $state('');
 	let commitMessage = $state('');
 	let loading = $state(false);
@@ -49,15 +71,31 @@
 		loading = true;
 		error = null;
 		try {
-			const response = await executeCommand(`git status${repoFlag()}`);
+			const repo = repoFlag();
+			const [response, logResponse, branchesResponse] = await Promise.all([
+				executeCommand(`git status${repo}`),
+				executeCommand(`git log --limit=15${repo}`),
+				executeCommand(`git branches${repo}`)
+			]);
 			if (seq !== loadSeq) return;
 			if (!response.ok || !response.data || typeof response.data !== 'object') {
 				error = response.output || 'โหลด git status ไม่สำเร็จ';
 				status = null;
 				diff = null;
+				commits = [];
+				branches = [];
 				return;
 			}
 			status = response.data as GitStatus;
+			commits = logResponse.ok && Array.isArray(logResponse.data) ? (logResponse.data as GitCommit[]) : [];
+			if (branchesResponse.ok && branchesResponse.data && typeof branchesResponse.data === 'object') {
+				const data = branchesResponse.data as GitBranches;
+				branches = Array.isArray(data.branches) ? data.branches : [];
+				selectedBranch = status.detached ? '' : status.branch;
+			} else {
+				branches = [];
+				selectedBranch = status.branch;
+			}
 			if (selectedPath) {
 				const entry = status.entries.find((item) => item.path === selectedPath);
 				if (!entry) {
@@ -146,6 +184,31 @@
 		}
 	}
 
+	async function checkoutBranch(): Promise<void> {
+		const target = selectedBranch.trim();
+		if (!target || busy) return;
+		busy = true;
+		error = null;
+		notice = null;
+		try {
+			const response = await executeCommand(`git checkout ${quoteArg(target)}${repoFlag()}`);
+			if (!response.ok || !response.data || typeof response.data !== 'object') {
+				error = response.output || 'checkout สาขาไม่สำเร็จ';
+				return;
+			}
+			const result = response.data as GitCheckoutResult;
+			status = result.status;
+			selectedPath = '';
+			diff = null;
+			notice = `switched branch ${result.previous || '-'} -> ${result.branch}`;
+			await loadStatus();
+		} catch (err) {
+			error = errorText(err);
+		} finally {
+			busy = false;
+		}
+	}
+
 	onMount(() => {
 		void loadStatus();
 	});
@@ -197,6 +260,31 @@
 			{/if}
 		</div>
 		<div class="subagent-meta mono" style="margin-top: 4px">{status.repo_root}</div>
+		<div class="panel-row git-branch-row" style="margin-top: 6px">
+			<select
+				class="panel-input mono"
+				aria-label="Git branch"
+				bind:value={selectedBranch}
+				disabled={busy || branches.length === 0}
+			>
+				{#if branches.length === 0}
+					<option value={status.branch}>{status.branch}</option>
+				{:else}
+					{#each branches as branch (branch.name)}
+						<option value={branch.name}>{branch.name}{branch.current ? ' (current)' : ''}</option>
+					{/each}
+				{/if}
+			</select>
+			<button
+				type="button"
+				class="panel-btn git-checkout-btn"
+				disabled={busy || !selectedBranch || selectedBranch === status.branch}
+				aria-label="Checkout branch"
+				onclick={() => void checkoutBranch()}
+			>
+				{busy ? '…' : 'Switch'}
+			</button>
+		</div>
 		{#if status.entries.length > 0}
 			<div class="git-entries" aria-label="Git changes">
 				{#each status.entries as entry (entry.path)}
@@ -250,6 +338,36 @@
 			</button>
 		</div>
 		<p class="muted small" style="margin: 5px 0 0">stage ไฟล์ก่อนแล้วจึง commit (commit ฝั่งเซิร์ฟเวอร์ใช้ git ใน repo นั้น)</p>
+	</div>
+{/if}
+
+{#if status}
+	<div class="panel-card git-history-card">
+		<div class="panel-label">Commit history ({commits.length})</div>
+		{#if commits.length === 0}
+			<p class="muted small" style="margin: 8px 0 0">ยังไม่มี commit</p>
+		{:else}
+			<div class="git-history" aria-label="Git history">
+				{#each commits as commit (commit.hash)}
+					<div class="git-commit-row">
+						<span class="badge mono git-commit-hash">{commit.short_hash}</span>
+						<div class="git-commit-body">
+							<div class="git-commit-subject">{commit.subject || '(no subject)'}</div>
+							<div class="muted small">
+								{commit.author} · {commit.date.slice(0, 16).replace('T', ' ')}
+							</div>
+							{#if commit.refs && commit.refs.length > 0}
+								<div class="git-commit-refs">
+									{#each commit.refs as ref (ref)}
+										<span class="badge">{ref}</span>
+									{/each}
+								</div>
+							{/if}
+						</div>
+					</div>
+				{/each}
+			</div>
+		{/if}
 	</div>
 {/if}
 

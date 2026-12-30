@@ -106,8 +106,8 @@ fn builtin_specs() -> Vec<CommandSpec> {
         ),
         CommandSpec::new(
             "git",
-            "git <status|diff|stage|unstage|commit> ... [--repo=path]",
-            "Inspect git status/diffs and stage or commit changes in the workspace repository",
+            "git <status|diff|stage|unstage|commit|log|branches|checkout> ... [--repo=path]",
+            "Inspect git status/diffs/history/branches, switch branches and stage or commit changes",
         ),
         CommandSpec::new(
             "update",
@@ -2895,8 +2895,91 @@ impl Core {
                     Err(err) => CommandResponse::err(format!("error: {err}")),
                 }
             }
+            "log" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let limit = command
+                    .flag("limit")
+                    .and_then(|raw| raw.trim().parse::<usize>().ok())
+                    .unwrap_or(20);
+                match crate::git::log(repo, limit) {
+                    Ok(commits) => {
+                        let text = if commits.is_empty() {
+                            "no commits".to_string()
+                        } else {
+                            let mut text = format!(
+                                "{:<10} {:<20} {:<18} {}",
+                                "COMMIT", "DATE", "AUTHOR", "SUBJECT"
+                            );
+                            for commit in &commits {
+                                let date = commit.date.chars().take(16).collect::<String>();
+                                text.push_str(&format!(
+                                    "\n{:<10} {:<20} {:<18} {}",
+                                    commit.short_hash, date, commit.author, commit.subject
+                                ));
+                            }
+                            text
+                        };
+                        CommandResponse::ok_data(text, to_value(&commits))
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "branches" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                match crate::git::branches(repo) {
+                    Ok(result) => {
+                        let text = if result.branches.is_empty() {
+                            "no branches".to_string()
+                        } else {
+                            let mut lines = Vec::new();
+                            for branch in &result.branches {
+                                lines.push(format!(
+                                    "{} {}{}",
+                                    if branch.current { "*" } else { " " },
+                                    branch.name,
+                                    branch
+                                        .upstream
+                                        .as_deref()
+                                        .map(|upstream| format!(" -> {upstream}"))
+                                        .unwrap_or_default()
+                                ));
+                            }
+                            lines.join("\n")
+                        };
+                        CommandResponse::ok_data(text, to_value(&result))
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "checkout" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(branch) = command.arg(1) else {
+                    return missing_arg("git checkout <branch> [--repo=path]");
+                };
+                match crate::git::checkout(repo, branch) {
+                    Ok(result) => CommandResponse::ok_data(
+                        format!(
+                            "switched branch {} -> {}",
+                            if result.previous.is_empty() {
+                                "-"
+                            } else {
+                                &result.previous
+                            },
+                            result.branch
+                        ),
+                        to_value(&result),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
             other => CommandResponse::err(format!(
-                "unknown git action '{other}'. usage: git <status|diff|stage|unstage|commit> ... [--repo=path]"
+                "unknown git action '{other}'. usage: git <status|diff|stage|unstage|commit|log|branches|checkout> ... [--repo=path]"
             )),
         }
     }

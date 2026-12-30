@@ -1662,6 +1662,8 @@ async function runUiTests(desktopUrl, mcpUrl) {
     writeFileSync(join(uiGitRepo, 'note.txt'), 'base\n');
     runUiGit(['add', 'note.txt']);
     runUiGit(['commit', '-m', 'initial ui commit']);
+    const uiBaseBranch = runUiGit(['rev-parse', '--abbrev-ref', 'HEAD']);
+    runUiGit(['branch', 'feature-ui']);
     writeFileSync(join(uiGitRepo, 'note.txt'), 'hello git ui\n');
     await clickByText('.context-panel', '[role="tab"]', 'Git');
     await waitFor(`Boolean(document.querySelector('[aria-label="Git repo"]'))`, 'Git tab');
@@ -1745,6 +1747,66 @@ async function runUiTests(desktopUrl, mcpUrl) {
     const uiGitLog = runUiGit(['log', '--format=%s']);
     if (!uiGitLog.includes('ui commit from panel')) {
       throw new Error(`UI commit missing from git log: ${uiGitLog}`);
+    }
+    const gitHistoryUi = await waitFor(
+      `(() => {
+        const rows = Array.from(document.querySelectorAll('.git-history-card .git-commit-row'));
+        const first = rows[0]?.innerText || '';
+        const select = document.querySelector('select[aria-label="Git branch"]');
+        const options = select ? Array.from(select.options).map((option) => option.value) : [];
+        return rows.length >= 2 &&
+          first.includes('ui commit from panel') &&
+          select &&
+          select.value === ${JSON.stringify(uiBaseBranch)} &&
+          options.includes('feature-ui')
+          ? { count: rows.length, first: first.replace(/\\s+/g, ' ').slice(0, 90), branch: select.value }
+          : false;
+      })()`,
+      'git history and branch selector in UI',
+      15000
+    );
+    check(
+      'headless UI: Git tab shows commit history with hash/subject and a branch selector',
+      Boolean(gitHistoryUi && gitHistoryUi.count >= 2),
+      String(gitHistoryUi?.first || '').slice(0, 80)
+    );
+    await setSelect('select[aria-label="Git branch"]', 'feature-ui');
+    await sleep(100);
+    await waitFor(
+      `(() => {
+        const button = document.querySelector('[aria-label="Checkout branch"]');
+        return Boolean(button && !button.disabled);
+      })()`,
+      'checkout branch button enabled',
+      15000
+    );
+    await click('[aria-label="Checkout branch"]');
+    const gitCheckoutUi = await waitFor(
+      `(() => {
+        const select = document.querySelector('select[aria-label="Git branch"]');
+        const badge = document.querySelector('.git-status .git-branch')?.textContent || '';
+        const notice = document.querySelector('.git-notice')?.textContent || '';
+        const rows = Array.from(document.querySelectorAll('.git-history-card .git-commit-row'));
+        const first = rows[0]?.innerText || '';
+        return select &&
+          select.value === 'feature-ui' &&
+          badge.trim() === 'feature-ui' &&
+          notice.includes('feature-ui') &&
+          rows.length === 1 &&
+          first.includes('initial ui commit')
+          ? { notice: notice.slice(0, 90), rows: rows.length }
+          : false;
+      })()`,
+      'git branch checkout in UI',
+      15000
+    );
+    check(
+      'headless UI: Git tab checks out another branch and reloads status and history',
+      Boolean(gitCheckoutUi && gitCheckoutUi.rows === 1),
+      String(gitCheckoutUi?.notice || '')
+    );
+    if (runUiGit(['rev-parse', '--abbrev-ref', 'HEAD']) !== 'feature-ui') {
+      throw new Error('UI checkout did not switch HEAD to feature-ui');
     }
     rmSync(uiGitRepo, { recursive: true, force: true });
 

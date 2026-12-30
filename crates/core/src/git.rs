@@ -51,6 +51,44 @@ pub struct GitCommitResult {
     pub branch: String,
 }
 
+/// One commit entry in `git log`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitCommit {
+    pub hash: String,
+    pub short_hash: String,
+    pub author: String,
+    pub email: String,
+    pub date: String,
+    pub timestamp_ms: i64,
+    pub refs: Vec<String>,
+    pub subject: String,
+}
+
+/// One local branch entry in `git branches`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitBranch {
+    pub name: String,
+    pub current: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
+    pub head: String,
+    #[serde(default)]
+    pub subject: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitBranches {
+    pub current: String,
+    pub branches: Vec<GitBranch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitCheckoutResult {
+    pub branch: String,
+    pub previous: String,
+    pub status: GitStatus,
+}
+
 fn git_command(cwd: &Path) -> Command {
     let mut command = Command::new("git");
     command
@@ -301,6 +339,148 @@ pub fn unstage(repo: Option<&str>, paths: &[String]) -> Result<GitStatus, String
     parse_status(&root)
 }
 
+/// Validate a branch name for checkout (local branch names only).
+pub fn validate_branch_name(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() || name.len() > 120 {
+        return Err("invalid branch name: must be 1-120 characters".to_string());
+    }
+    if name.starts_with('-')
+        || name.starts_with('/')
+        || name.ends_with('/')
+        || name.ends_with('.')
+        || name.contains("..")
+        || name.contains("@{")
+        || name.contains("//")
+    {
+        return Err(format!("invalid branch name '{name}'"));
+    }
+    for segment in name.split('/') {
+        if segment.is_empty()
+            || segment.starts_with('.')
+            || segment.ends_with(".lock")
+            || !segment
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+        {
+            return Err(format!(
+                "invalid branch name '{name}': use letters, digits, '/', '-', '_' or '.'"
+            ));
+        }
+    }
+    Ok(name.to_string())
+}
+
+/// Recent commit history (`git log`) newest first, bounded to 1..=200 entries.
+pub fn log(repo: Option<&str>, limit: usize) -> Result<Vec<GitCommit>, String> {
+    let root = repo_root(repo)?;
+    let limit = limit.clamp(1, 200);
+    let format = "--pretty=format:%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%at%x1f%D%x1f%s";
+    let raw = match run_git(&["log", &format!("-n{limit}"), format], &root) {
+        Ok(raw) => raw,
+        Err(err) => {
+            let lower = err.to_ascii_lowercase();
+            if lower.contains("does not have any commits")
+                || lower.contains("unknown revision")
+                || lower.contains("bad default revision")
+            {
+                return Ok(Vec::new());
+            }
+            return Err(err);
+        }
+    };
+    let mut commits = Vec::new();
+    for line in raw.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\x1f').collect();
+        if fields.len() < 8 {
+            continue;
+        }
+        let refs = fields[6]
+            .split(", ")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .collect();
+        commits.push(GitCommit {
+            hash: fields[0].trim().to_string(),
+            short_hash: fields[1].trim().to_string(),
+            author: fields[2].trim().to_string(),
+            email: fields[3].trim().to_string(),
+            date: fields[4].trim().to_string(),
+            timestamp_ms: fields[5].trim().parse::<i64>().unwrap_or(0) * 1000,
+            refs,
+            subject: fields[7].trim().to_string(),
+        });
+    }
+    Ok(commits)
+}
+
+/// Local branches with current/upstream/head/subject info.
+pub fn branches(repo: Option<&str>) -> Result<GitBranches, String> {
+    let root = repo_root(repo)?;
+    let current = run_git(&["rev-parse", "--abbrev-ref", "HEAD"], &root)
+        .map(|value| value.trim().to_string())
+        .unwrap_or_default();
+    // `git branch --format` does not expand `%x1f`; use literal tabs instead.
+    let raw = run_git(
+        &[
+            "branch",
+            "--format=%(HEAD)\t%(refname:short)\t%(upstream:short)\t%(objectname:short)\t%(subject)",
+        ],
+        &root,
+    )?;
+    let mut list = Vec::new();
+    for line in raw.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() < 2 || fields[1].trim().is_empty() {
+            continue;
+        }
+        list.push(GitBranch {
+            name: fields[1].trim().to_string(),
+            current: fields[0].trim() == "*",
+            upstream: fields
+                .get(2)
+                .map(|value| value.trim())
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
+            head: fields
+                .get(3)
+                .map(|value| value.trim().to_string())
+                .unwrap_or_default(),
+            subject: fields
+                .get(4..)
+                .map(|rest| rest.join("\t").trim().to_string())
+                .unwrap_or_default(),
+        });
+    }
+    Ok(GitBranches {
+        current,
+        branches: list,
+    })
+}
+
+/// Switch to an existing local branch and return the fresh status.
+pub fn checkout(repo: Option<&str>, branch: &str) -> Result<GitCheckoutResult, String> {
+    let branch = validate_branch_name(branch)?;
+    let root = repo_root(repo)?;
+    let previous = run_git(&["rev-parse", "--abbrev-ref", "HEAD"], &root)
+        .map(|value| value.trim().to_string())
+        .unwrap_or_default();
+    run_git(&["checkout", &branch], &root)?;
+    let status = parse_status(&root)?;
+    Ok(GitCheckoutResult {
+        branch,
+        previous,
+        status,
+    })
+}
+
 fn has_staged_changes(root: &Path) -> Result<bool, String> {
     let output = git_command(root)
         .args(["diff", "--cached", "--quiet"])
@@ -362,5 +542,25 @@ mod tests {
         }
         assert!(validate_paths(&[]).is_err());
         assert!(commit(None, "").is_err());
+        for good in ["main", "feature/x-1", "fix_2.0"] {
+            assert_eq!(validate_branch_name(good).unwrap(), good);
+        }
+        for bad in [
+            "",
+            "-x",
+            "bad name",
+            "a..b",
+            "feat//x",
+            "/lead",
+            "trail.",
+            "seg/.hidden",
+            "x.lock",
+            "a@{b}",
+        ] {
+            assert!(
+                validate_branch_name(bad).is_err(),
+                "expected reject: {bad:?}"
+            );
+        }
     }
 }

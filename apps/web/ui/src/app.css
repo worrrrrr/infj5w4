@@ -2769,6 +2769,42 @@ select.panel-input {
 	gap: 5px;
 }
 
+.git-history {
+	display: flex;
+	flex-direction: column;
+	gap: 7px;
+	margin-top: 8px;
+}
+
+.git-commit-row {
+	display: flex;
+	align-items: flex-start;
+	gap: 7px;
+	font-size: 0.78rem;
+	line-height: 1.4;
+}
+
+.git-commit-hash {
+	flex: none;
+}
+
+.git-commit-body {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.git-commit-subject {
+	word-break: break-word;
+}
+
+.git-commit-refs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+
 .git-entries {
 	display: flex;
 	flex-direction: column;

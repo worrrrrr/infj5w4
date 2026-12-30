@@ -3543,3 +3543,192 @@ fn usage_summary_aggregates_sessions_models_costs_and_scope() {
     );
     core.shutdown().unwrap();
 }
+
+#[test]
+fn git_log_branches_and_checkout_in_temp_repo() {
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["config", "user.email", "wor-test@example.test"]);
+    git(&repo, &["config", "user.name", "WOR Test"]);
+    git(&repo, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(repo.join("base.txt"), "base\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "base commit"]);
+    let base_branch = git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    git(&repo, &["checkout", "-q", "-b", "feature/ui"]);
+    std::fs::write(repo.join("feat.txt"), "feature\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "feature commit"]);
+
+    let repo_arg = repo.display().to_string().replace('\\', "/");
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+
+    let log = core.execute_line(&ctx, &format!("git log --repo={repo_arg}"));
+    assert!(log.ok, "{}", log.output);
+    let commits = log.data.as_array().unwrap();
+    assert_eq!(commits.len(), 2);
+    assert_eq!(commits[0]["subject"], "feature commit");
+    assert_eq!(commits[0]["author"], "WOR Test");
+    assert_eq!(commits[0]["email"], "wor-test@example.test");
+    assert_eq!(commits[0]["hash"].as_str().unwrap().len(), 40);
+    assert!(commits[0]["short_hash"].as_str().unwrap().len() >= 4);
+    assert!(commits[0]["timestamp_ms"].as_i64().unwrap() > 0);
+    assert!(commits[0]["date"].as_str().unwrap().contains('T'));
+    assert!(
+        commits[0]["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value.as_str().unwrap_or("").contains("feature/ui")),
+        "{:?}",
+        commits[0]["refs"]
+    );
+    assert_eq!(commits[1]["subject"], "base commit");
+    assert!(
+        log.output.contains("COMMIT") && log.output.contains("feature commit"),
+        "{}",
+        log.output
+    );
+    let limited = core.execute_line(&ctx, &format!("git log --limit=1 --repo={repo_arg}"));
+    assert!(limited.ok, "{}", limited.output);
+    assert_eq!(limited.data.as_array().unwrap().len(), 1);
+    assert_eq!(limited.data[0]["subject"], "feature commit");
+
+    let branches = core.execute_line(&ctx, &format!("git branches --repo={repo_arg}"));
+    assert!(branches.ok, "{}", branches.output);
+    assert_eq!(branches.data["current"], "feature/ui");
+    let branch_list = branches.data["branches"].as_array().unwrap();
+    assert_eq!(branch_list.len(), 2);
+    let feature = branch_list
+        .iter()
+        .find(|item| item["name"] == "feature/ui")
+        .unwrap();
+    assert_eq!(feature["current"], true);
+    assert!(
+        feature["subject"]
+            .as_str()
+            .unwrap()
+            .contains("Feature commit")
+            || feature["subject"]
+                .as_str()
+                .unwrap()
+                .contains("feature commit")
+    );
+    let base = branch_list
+        .iter()
+        .find(|item| item["name"] == base_branch.as_str())
+        .unwrap();
+    assert_eq!(base["current"], false);
+    assert!(
+        branches.output.starts_with("* feature/ui"),
+        "{}",
+        branches.output
+    );
+
+    let switched = core.execute_line(
+        &ctx,
+        &format!("git checkout {base_branch} --repo={repo_arg}"),
+    );
+    assert!(switched.ok, "{}", switched.output);
+    assert_eq!(switched.data["branch"], base_branch);
+    assert_eq!(switched.data["previous"], "feature/ui");
+    assert_eq!(switched.data["status"]["branch"], base_branch);
+    assert_eq!(switched.data["status"]["clean"], true);
+    assert!(
+        switched
+            .output
+            .contains(&format!("feature/ui -> {base_branch}")),
+        "{}",
+        switched.output
+    );
+    let base_log = core.execute_line(&ctx, &format!("git log --repo={repo_arg}"));
+    assert_eq!(base_log.data.as_array().unwrap().len(), 1);
+    assert_eq!(base_log.data[0]["subject"], "base commit");
+    let base_branches = core.execute_line(&ctx, &format!("git branches --repo={repo_arg}"));
+    assert_eq!(base_branches.data["current"], base_branch);
+    assert_eq!(
+        base_branches.data["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == "feature/ui")
+            .unwrap()["current"],
+        false
+    );
+
+    let switched_back =
+        core.execute_line(&ctx, &format!("git checkout feature/ui --repo={repo_arg}"));
+    assert!(switched_back.ok, "{}", switched_back.output);
+    assert_eq!(switched_back.data["status"]["branch"], "feature/ui");
+    assert_eq!(
+        core.execute_line(&ctx, &format!("git log --repo={repo_arg}"))
+            .data
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let bad_name = core.execute_line(&ctx, &format!("git checkout bad..branch --repo={repo_arg}"));
+    assert!(!bad_name.ok);
+    assert!(
+        bad_name.output.contains("invalid branch name"),
+        "{}",
+        bad_name.output
+    );
+    let missing_branch = core.execute_line(
+        &ctx,
+        &format!("git checkout no-such-branch --repo={repo_arg}"),
+    );
+    assert!(!missing_branch.ok, "{}", missing_branch.output);
+    assert_eq!(
+        core.execute_line(&ctx, &format!("git branches --repo={repo_arg}"))
+            .data["current"],
+        "feature/ui"
+    );
+    let missing_arg = core.execute_line(&ctx, &format!("git checkout --repo={repo_arg}"));
+    assert!(!missing_arg.ok);
+    assert!(
+        missing_arg.output.contains("missing argument"),
+        "{}",
+        missing_arg.output
+    );
+
+    // Empty repository (unborn HEAD) returns empty log/branches instead of failing.
+    let empty = dir.path().join("empty-repo");
+    std::fs::create_dir_all(&empty).unwrap();
+    git(&empty, &["init", "-q"]);
+    let empty_arg = empty.display().to_string().replace('\\', "/");
+    let empty_log = core.execute_line(&ctx, &format!("git log --repo={empty_arg}"));
+    assert!(empty_log.ok, "{}", empty_log.output);
+    assert_eq!(empty_log.data.as_array().unwrap().len(), 0);
+    assert_eq!(empty_log.output, "no commits");
+    let empty_branches = core.execute_line(&ctx, &format!("git branches --repo={empty_arg}"));
+    assert!(empty_branches.ok, "{}", empty_branches.output);
+    assert_eq!(empty_branches.data["branches"].as_array().unwrap().len(), 0);
+    assert_eq!(empty_branches.data["current"], "");
+    let empty_checkout =
+        core.execute_line(&ctx, &format!("git checkout anything --repo={empty_arg}"));
+    assert!(!empty_checkout.ok);
+    core.shutdown().unwrap();
+}

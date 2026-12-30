@@ -1760,6 +1760,111 @@ async function main() {
         gitFinal.data?.clean === true,
       `${gitFirst.data?.short_hash} -> ${gitSecond.data?.short_hash}`
     );
+    // Git history, branch listing and branch switching.
+    const gitBaseBranch = runGit(['rev-parse', '--abbrev-ref', 'HEAD']);
+    runGit(['branch', 'feature-verify', String(gitFirst.data.hash)]);
+    const gitLog = await command(`git log --repo=${gitRepoArg}`);
+    const gitLogOne = await command(`git log --limit=1 --repo=${gitRepoArg}`);
+    check(
+      'git log lists commits newest first with hash, author, date, refs and subject',
+      gitLog.ok &&
+        Array.isArray(gitLog.data) &&
+        gitLog.data.length === 2 &&
+        gitLog.data[0]?.subject === 'second verify commit' &&
+        gitLog.data[1]?.subject === 'initial verify commit' &&
+        String(gitLog.data[0]?.hash).length === 40 &&
+        String(gitLog.data[0]?.short_hash).length >= 4 &&
+        gitLog.data[0]?.author === 'WOR Verify' &&
+        gitLog.data[0]?.timestamp_ms > 0 &&
+        String(gitLog.data[0]?.date).includes('T') &&
+        Array.isArray(gitLog.data[0]?.refs) &&
+        gitLogOne.ok &&
+        gitLogOne.data?.length === 1 &&
+        gitLogOne.data[0]?.subject === 'second verify commit' &&
+        gitLog.output.includes('COMMIT') &&
+        gitLog.output.includes('second verify commit'),
+      `commits=${gitLog.data?.length} latest=${gitLog.data?.[0]?.short_hash} ${gitLog.data?.[0]?.subject}`
+    );
+    const gitBranches = await command(`git branches --repo=${gitRepoArg}`);
+    const gitCheckoutFeature = await command(
+      `git checkout feature-verify --repo=${gitRepoArg}`
+    );
+    const gitFeatureLog = await command(`git log --repo=${gitRepoArg}`);
+    const gitFeatureBranches = await command(`git branches --repo=${gitRepoArg}`);
+    const gitCheckoutBack = await command(
+      `git checkout ${gitBaseBranch} --repo=${gitRepoArg}`
+    );
+    check(
+      'git branches shows current/branch list and git checkout switches branches with fresh status and history',
+      gitBranches.ok &&
+        gitBranches.data?.current === gitBaseBranch &&
+        gitBranches.data?.branches?.length === 2 &&
+        gitBranches.data?.branches?.some(
+          (item) => item.name === 'feature-verify' && item.current === false
+        ) &&
+        gitBranches.data?.branches?.some(
+          (item) => item.name === gitBaseBranch && item.current === true
+        ) &&
+        gitBranches.output.includes(`* ${gitBaseBranch}`) &&
+        gitBranches.output.includes('  feature-verify') &&
+        gitCheckoutFeature.ok &&
+        gitCheckoutFeature.data?.branch === 'feature-verify' &&
+        gitCheckoutFeature.data?.previous === gitBaseBranch &&
+        gitCheckoutFeature.data?.status?.branch === 'feature-verify' &&
+        gitCheckoutFeature.data?.status?.clean === true &&
+        gitFeatureLog.ok &&
+        gitFeatureLog.data?.length === 1 &&
+        gitFeatureLog.data[0]?.subject === 'initial verify commit' &&
+        gitFeatureBranches.data?.current === 'feature-verify' &&
+        gitCheckoutBack.ok &&
+        gitCheckoutBack.data?.status?.branch === gitBaseBranch,
+      `${gitBaseBranch} -> feature-verify (${gitFeatureLog.data?.length} commit) -> ${gitCheckoutBack.data?.status?.branch} debug=${JSON.stringify({
+        branchesOk: gitBranches.ok,
+        current: gitBranches.data?.current,
+        names: gitBranches.data?.branches?.map((item) => [item.name, item.current]),
+        outputStart: gitBranches.output.slice(0, 30),
+        featureOk: gitCheckoutFeature.ok,
+        feature: gitCheckoutFeature.data?.branch,
+        previous: gitCheckoutFeature.data?.previous,
+        statusBranch: gitCheckoutFeature.data?.status?.branch,
+        clean: gitCheckoutFeature.data?.status?.clean,
+        featureLogOk: gitFeatureLog.ok,
+        featureLogLen: gitFeatureLog.data?.length,
+        featureLogSubject: gitFeatureLog.data?.[0]?.subject,
+        featureCurrent: gitFeatureBranches.data?.current,
+        backOk: gitCheckoutBack.ok,
+        backBranch: gitCheckoutBack.data?.status?.branch
+      })}`
+    );
+    const gitBadBranch = await command(
+      `git checkout bad..branch --repo=${gitRepoArg}`
+    );
+    const gitMissingBranch = await command(
+      `git checkout no-such-branch --repo=${gitRepoArg}`
+    );
+    const gitAfterBad = await command(`git branches --repo=${gitRepoArg}`);
+    const emptyGitRepo = join(dataDir, 'verify-empty-git');
+    mkdirSync(emptyGitRepo, { recursive: true });
+    const emptyGitArg = emptyGitRepo.replace(/\\/g, '/');
+    execFileSync('git', ['init', '-q'], { cwd: emptyGitRepo, encoding: 'utf8' });
+    const emptyLog = await command(`git log --repo=${emptyGitArg}`);
+    const emptyBranches = await command(`git branches --repo=${emptyGitArg}`);
+    check(
+      'git checkout rejects invalid/missing branches and empty repositories report empty log/branches',
+      !gitBadBranch.ok &&
+        /invalid branch name/.test(gitBadBranch.output) &&
+        !gitMissingBranch.ok &&
+        gitAfterBad.ok &&
+        gitAfterBad.data?.current === gitBaseBranch &&
+        emptyLog.ok &&
+        emptyLog.data?.length === 0 &&
+        emptyLog.output === 'no commits' &&
+        emptyBranches.ok &&
+        emptyBranches.data?.branches?.length === 0 &&
+        emptyBranches.data?.current === '',
+      `bad=${gitBadBranch.output.slice(0, 60)} empty=${emptyLog.output}`
+    );
+
     const gitTraversal = await command(`git stage ../escape.txt --repo=${gitRepoArg}`);
     const gitBadRepoDir = join(dataDir, 'verify-not-a-repo');
     mkdirSync(gitBadRepoDir, { recursive: true });
