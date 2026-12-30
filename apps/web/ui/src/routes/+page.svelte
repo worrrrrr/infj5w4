@@ -31,6 +31,29 @@
 		type WorStatus
 	} from '#lib/api.ts';
 	import { CITIES } from '#lib/cities.ts';
+	import {
+		Autocomplete,
+		AutocompleteContent,
+		AutocompleteEmpty,
+		AutocompleteInput,
+		AutocompleteItem,
+		AutocompleteLabel,
+		AutocompleteList,
+		createAutocompleteController
+	} from '@ui-sdk/svelte/autocomplete';
+	import { Button } from '@ui-sdk/svelte/button';
+	import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/svelte/collapsible';
+	import { createDateInputController, DateInput } from '@ui-sdk/svelte/date-input';
+	import { Field, FieldLabel } from '@ui-sdk/svelte/field';
+	import {
+		Select,
+		SelectContent,
+		SelectItem,
+		SelectTrigger,
+		SelectValue
+	} from '@ui-sdk/svelte/select';
+	import { Switch, SwitchThumb } from '@ui-sdk/svelte/switch';
+	import { createTimeInputController, TimeInput } from '@ui-sdk/svelte/time-input';
 
 	type TabId =
 		| 'overview'
@@ -90,65 +113,36 @@
 	let agentOk = $state(true);
 
 	// Reading / ดูดวง tab
-	let readingDate = $state('1992-08-08');
-	let readingTime = $state('16:49');
+	let readingDate = $state<string | null>('1992-08-08');
+	let readingTime = $state<string | null>('16:49');
 	let readingCity = $state('ยะลา');
-	let readingGender = $state('male');
-	let readingHouseSystem = $state('porphyry');
+	let readingGender = $state<string | null>('male');
+	let readingHouseSystem = $state<string | null>('porphyry');
 	let readingSolarTime = $state(false);
 	let readingBusy = $state(false);
 	let readingResult = $state<ReadingResult | null>(null);
 	let readingError = $state<string | null>(null);
-	let readingDateInput: HTMLInputElement | undefined = $state();
-	let readingTimeInput: HTMLInputElement | undefined = $state();
-	let readingCityInput: HTMLInputElement | undefined = $state();
-	let readingDateDigits = 0;
+	const readingDateController = createDateInputController();
+	const readingTimeController = createTimeInputController();
+	const readingCityController = createAutocompleteController();
 
-	function onReadingDateKeydown(event: KeyboardEvent): void {
-		if (event.key === 'Enter') {
-			event.preventDefault();
-			readingTimeInput?.focus();
-			return;
-		}
-		if (/^\d$/.test(event.key)) {
-			readingDateDigits += 1;
-		} else if (event.key === 'Backspace' || event.key === 'Delete') {
-			readingDateDigits = Math.max(0, readingDateDigits - 1);
-		}
+	const genderItems = [
+		{ value: 'male', label: 'ชาย' },
+		{ value: 'female', label: 'หญิง' },
+		{ value: 'none', label: 'ไม่ระบุ' }
+	];
+	const houseItems = [
+		{ value: 'porphyry', label: 'Porphyry' },
+		{ value: 'equal', label: 'Equal' },
+		{ value: 'whole_sign', label: 'Whole Sign' }
+	];
+
+	function onReadingDateValue(value: string | null): void {
+		if (value) readingTimeController.focus();
 	}
 
-	function onReadingDateInput(event: Event): void {
-		const input = event.currentTarget as HTMLInputElement;
-		// Native date inputs fill partial segments (e.g. year 0001) while the
-		// user is still typing. Advance only after 8 date digits were entered.
-		if (
-			readingDateDigits >= 8 &&
-			input.value.length === 10 &&
-			input.validity.valid
-		) {
-			readingDateDigits = 0;
-			readingTimeInput?.focus();
-		}
-	}
-
-	function onReadingDateChange(): void {
-		// Native date inputs also fire change mid-typing when a partial date
-		// becomes temporarily valid (e.g. year 0001), so only treat it as a
-		// committed picker selection when no date digits are being typed.
-		if (
-			readingDateDigits === 0 &&
-			readingDateInput?.value.length === 10 &&
-			readingDateInput.validity.valid
-		) {
-			readingTimeInput?.focus();
-		}
-	}
-
-	function onReadingTimeKeydown(event: KeyboardEvent): void {
-		if (event.key === 'Enter') {
-			event.preventDefault();
-			readingCityInput?.focus();
-		}
+	function onReadingTimeValue(value: string | null): void {
+		if (value) readingCityController.focus();
 	}
 
 	function reportError(err: unknown): void {
@@ -319,7 +313,7 @@
 	}
 
 	async function runReading(): Promise<void> {
-		const date = readingDate.trim();
+		const date = readingDate?.trim() ?? '';
 		const city = readingCity.trim();
 		if (!date) {
 			readingError = 'กรุณาเลือกวันเกิด';
@@ -337,10 +331,10 @@
 				date,
 				time: readingTime || '12:00',
 				city,
-				house_system: readingHouseSystem,
+				house_system: readingHouseSystem ?? 'porphyry',
 				solar_time: readingSolarTime
 			};
-			if (readingGender) input.gender = readingGender;
+			if (readingGender && readingGender !== 'none') input.gender = readingGender;
 			const line = `run astro.reading ${quoteArg(JSON.stringify(input))}`;
 			const response = await executeCommand(line);
 			if (!response.ok) {
@@ -571,73 +565,105 @@
 					(รองรับ 77 จังหวัดของไทยและเมืองใหญ่ทั่วโลก)
 				</p>
 				<form
+					class="reading-form"
 					onsubmit={(event) => {
 						event.preventDefault();
 						void runReading();
 					}}
 				>
-					<div class="row" style="flex-wrap: wrap">
-						<label for="reading-date" class="muted small">วันเกิด</label>
-						<input
-							id="reading-date"
-							type="date"
-							bind:this={readingDateInput}
-							bind:value={readingDate}
-							oninput={onReadingDateInput}
-							onchange={onReadingDateChange}
-							onkeydown={onReadingDateKeydown}
-							onfocus={() => (readingDateDigits = 0)}
-							style="width: 160px"
-						/>
-						<label for="reading-time" class="muted small">เวลาเกิด</label>
-						<input
-							id="reading-time"
-							type="time"
-							bind:this={readingTimeInput}
-							bind:value={readingTime}
-							onkeydown={onReadingTimeKeydown}
-							style="width: 120px"
-						/>
-						<label for="reading-city" class="muted small">เมือง/จังหวัดที่เกิด</label>
-						<input
-							id="reading-city"
-							type="text"
-							bind:this={readingCityInput}
-							list="reading-cities"
-							bind:value={readingCity}
-							placeholder="เช่น ยะลา, Bangkok, Tokyo, London, New York"
-							style="min-width: 260px"
-						/>
-						<datalist id="reading-cities">
-							{#each CITIES as city (city.en + city.th)}
-								<option value={city.th}>{city.th} ({city.en}, {city.country})</option>
-							{/each}
-						</datalist>
-						<label for="reading-gender" class="muted small">เพศ</label>
-						<select id="reading-gender" bind:value={readingGender}>
-							<option value="male">ชาย</option>
-							<option value="female">หญิง</option>
-							<option value="">ไม่ระบุ</option>
-						</select>
-					</div>
-					<details style="margin-top: 8px">
-						<summary class="muted small">ตัวเลือกเพิ่มเติม (ไม่จำเป็น)</summary>
-						<div class="row" style="margin-top: 8px; flex-wrap: wrap">
-							<label for="reading-house" class="muted small">House system</label>
-							<select id="reading-house" bind:value={readingHouseSystem}>
-								<option value="porphyry">Porphyry</option>
-								<option value="equal">Equal</option>
-								<option value="whole_sign">Whole Sign</option>
-							</select>
-							<label class="muted small">
-								<input type="checkbox" bind:checked={readingSolarTime} /> Solar time (BaZi)
-							</label>
+					<div class="reading-grid">
+						<Field>
+							<FieldLabel>วันเกิด</FieldLabel>
+							<DateInput
+								bind:value={readingDate}
+								controller={readingDateController}
+								locale="th-TH"
+								onValueChange={onReadingDateValue}
+							/>
+						</Field>
+						<Field>
+							<FieldLabel>เวลาเกิด</FieldLabel>
+							<TimeInput
+								bind:value={readingTime}
+								controller={readingTimeController}
+								hourCycle={24}
+								onValueChange={onReadingTimeValue}
+							/>
+						</Field>
+						<div class="reading-city">
+							<Autocomplete
+								bind:value={readingCity}
+								controller={readingCityController}
+								openOnFocus
+								filter="fuzzy"
+							>
+								<AutocompleteLabel>เมือง/จังหวัดที่เกิด</AutocompleteLabel>
+								<AutocompleteInput placeholder="เช่น ยะลา, Bangkok, Tokyo, London, New York" />
+								<AutocompleteContent>
+									<AutocompleteEmpty>ไม่พบเมืองในรายการ — ลองพิมพ์ชื่อไทยหรืออังกฤษ</AutocompleteEmpty>
+									<AutocompleteList>
+										{#each CITIES as city (`${city.en}-${city.country}`)}
+											<AutocompleteItem
+												value={city.th}
+												label={`${city.th} (${city.en})`}
+												keywords={[city.en, city.country]}
+											>
+												{city.th}
+												<span class="muted small"> · {city.en}, {city.country}</span>
+											</AutocompleteItem>
+										{/each}
+									</AutocompleteList>
+								</AutocompleteContent>
+							</Autocomplete>
 						</div>
-					</details>
-					<div class="row" style="margin-top: 10px">
-						<button class="primary" type="submit" disabled={readingBusy}>
+						<Field>
+							<FieldLabel>เพศ</FieldLabel>
+							<Select items={genderItems} bind:value={readingGender}>
+								<SelectTrigger>
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									{#each genderItems as item (item.value)}
+										<SelectItem value={item.value}>{item.label}</SelectItem>
+									{/each}
+								</SelectContent>
+							</Select>
+						</Field>
+					</div>
+					<div class="advanced">
+						<Collapsible>
+							<CollapsibleTrigger>ตัวเลือกเพิ่มเติม (ไม่จำเป็น)</CollapsibleTrigger>
+							<CollapsiblePanel>
+								<div class="advanced-grid">
+									<Field>
+										<FieldLabel>House system</FieldLabel>
+										<Select items={houseItems} bind:value={readingHouseSystem}>
+											<SelectTrigger>
+												<SelectValue />
+											</SelectTrigger>
+											<SelectContent>
+												{#each houseItems as item (item.value)}
+													<SelectItem value={item.value}>{item.label}</SelectItem>
+												{/each}
+											</SelectContent>
+										</Select>
+									</Field>
+									<Field>
+										<div data-slot="stack">
+											<FieldLabel>Solar time (BaZi)</FieldLabel>
+										</div>
+										<Switch bind:checked={readingSolarTime}>
+											<SwitchThumb />
+										</Switch>
+									</Field>
+								</div>
+							</CollapsiblePanel>
+						</Collapsible>
+					</div>
+					<div class="reading-actions">
+						<Button type="submit" disabled={readingBusy}>
 							{readingBusy ? 'กำลังคำนวณ...' : 'ทำนายดวง'}
-						</button>
+						</Button>
 						<span class="muted small">BaZi · Vedic · Western · Human Design</span>
 					</div>
 				</form>
@@ -647,7 +673,7 @@
 			</div>
 
 			{#if readingResult}
-				<div class="card">
+				<div class="card reading-hero">
 					<h2>ภาพรวมดวงชะตา</h2>
 					<pre>{readingResult.overview}</pre>
 					<p class="muted small" style="margin-bottom: 0">
@@ -659,12 +685,12 @@
 					</p>
 				</div>
 				{#each readingResult.sections as section (section.system)}
-					<div class="card">
+					<div class="card reading-section {section.system}">
 						<h2>{section.title}</h2>
 						<p>{section.summary}</p>
 						<ul class="plain">
 							{#each section.details as detail, index (index)}
-								<li style="margin-bottom: 6px">{detail}</li>
+								<li>{detail}</li>
 							{/each}
 						</ul>
 					</div>
