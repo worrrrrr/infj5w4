@@ -68,10 +68,20 @@
 	import SubagentsPanel from '#lib/components/SubagentsPanel.svelte';
 	import TerminalPanel from '#lib/components/TerminalPanel.svelte';
 	import WorktreesPanel from '#lib/components/WorktreesPanel.svelte';
+	import {
+		collaborationClientId,
+		subscribeCollaboration,
+		type CollabClient,
+		type CollabDraftEvent
+	} from '#lib/collaboration.ts';
 	import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/svelte/tabs';
 
 	let tab = $state<TabId>('workspace');
 	let rightOpen = $state(true);
+	let collabClients = $state<CollabClient[]>([]);
+	let collabConnected = $state(false);
+	let collabClient = $state('');
+	let collabDraft = $state<CollabDraftEvent | null>(null);
 	let theme = $state<ThemeId>('ocean');
 	let railWidth = $state(68);
 	let panelWidth = $state(280);
@@ -179,6 +189,40 @@
 			chatError = errorText(err);
 		}
 	}
+
+	$effect(() => {
+		if (typeof window === 'undefined') return;
+		const session = chatSession.trim() || 'web';
+		const clientId = collaborationClientId();
+		collabClient = clientId;
+		collabDraft = null;
+		const unsubscribe = subscribeCollaboration(session, {
+			onPresence: (clients) => {
+				collabClients = clients;
+				collabConnected = true;
+			},
+			onConnection: (connected) => {
+				collabConnected = connected;
+				if (!connected) collabClients = [];
+			},
+			onCommand: (event) => {
+				if (!event.ok) return;
+				// Local commands are already reflected in this window's state;
+				// reloading would drop local-only plan cards/usage metadata.
+				if (event.client && event.client === clientId) return;
+				if (event.session && event.session !== session) return;
+				void loadChatHistory();
+				void loadSessions();
+				void refreshAll(true);
+			},
+			onDraft: (event) => {
+				if (event.session && event.session !== session) return;
+				if (event.client === clientId) return;
+				collabDraft = event;
+			}
+		});
+		return () => unsubscribe();
+	});
 
 	$effect(() => {
 		if (typeof document === 'undefined') return;
@@ -877,6 +921,14 @@
 					</div>
 				</div>
 				<div class="topbar-actions">
+					<span
+						class="badge presence-chip {collabConnected ? 'badge-good' : ''}"
+						data-clients={collabClients.length}
+						aria-label="Connected windows"
+						title={`${collabConnected ? 'Live sync connected' : 'Live sync offline'}${collabClients.length ? ` · ${collabClients.map((item) => `${item.client}${item.session ? ` (${item.session})` : ''}`).join(', ')}` : ''}`}
+					>
+						{collabClients.length} window{collabClients.length === 1 ? '' : 's'}
+					</span>
 					{#if status}
 						<span class="badge {stateClass(status.state)}">{status.state}</span>
 						<span class="badge {stateClass(health?.overall ?? 'unknown')}">

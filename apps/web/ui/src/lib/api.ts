@@ -201,6 +201,16 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 	headers.set('Accept', 'application/json');
 	if (init.body !== undefined) headers.set('Content-Type', 'application/json');
 	if (authToken) headers.set('Authorization', `Bearer ${authToken}`);
+	// Lets the server attribute command broadcasts to this window so the
+	// origin window does not reload over its own local plan/chat state.
+	if (typeof window !== 'undefined') {
+		try {
+			const writer = window.sessionStorage.getItem('wor.collab.client');
+			if (writer) headers.set('X-Wor-Client', writer);
+		} catch {
+			// sessionStorage may be unavailable in private browsing.
+		}
+	}
 	let response: Response | undefined;
 	let lastError: unknown;
 	for (let attempt = 0; attempt < 2; attempt += 1) {

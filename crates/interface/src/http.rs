@@ -13,15 +13,145 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
-use wor_model::TaskRequest;
+use std::time::{Duration, Instant};
+use wor_model::{Permission, TaskRequest};
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
+
+/// One connected collaboration window/client (SSE subscriber).
+#[derive(Debug, Clone, Serialize)]
+struct CollabClient {
+    client: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
+    connected_at_ms: i64,
+}
+
+struct CollabSubscriber {
+    client: String,
+    session: Option<String>,
+    connected_at_ms: i64,
+    sender: Sender<(String, Value)>,
+}
+
+#[derive(Default)]
+struct CollabState {
+    next_id: u64,
+    subscribers: Vec<CollabSubscriber>,
+}
+
+/// In-process hub for real-time multi-window collaboration: presence tracking
+/// and SSE fan-out of command/session events.
+#[derive(Clone, Default)]
+struct CollaborationHub {
+    state: Arc<Mutex<CollabState>>,
+}
+
+impl CollaborationHub {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, CollabState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn presence_list(state: &CollabState, session: Option<&str>) -> Vec<CollabClient> {
+        state
+            .subscribers
+            .iter()
+            .filter(|sub| match session {
+                Some(wanted) => sub.session.as_deref() == Some(wanted),
+                None => true,
+            })
+            .map(|sub| CollabClient {
+                client: sub.client.clone(),
+                session: sub.session.clone(),
+                connected_at_ms: sub.connected_at_ms,
+            })
+            .collect()
+    }
+
+    fn send_all(state: &mut CollabState, event: &str, data: &Value) {
+        state
+            .subscribers
+            .retain(|sub| sub.sender.send((event.to_string(), data.clone())).is_ok());
+    }
+
+    fn broadcast_presence(&self, state: &mut CollabState) {
+        let clients = Self::presence_list(state, None);
+        let payload = json!({
+            "clients": clients,
+            "count": clients.len(),
+            "timestamp_ms": wor_model::now_ms(),
+        });
+        Self::send_all(state, "presence", &payload);
+    }
+
+    fn register(
+        &self,
+        client: Option<&str>,
+        session: Option<&str>,
+    ) -> (String, Receiver<(String, Value)>, Vec<CollabClient>) {
+        let mut state = self.lock();
+        state.next_id += 1;
+        let client = client
+            .map(str::trim)
+            .filter(|value| {
+                !value.is_empty()
+                    && value.len() <= 64
+                    && value
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.'))
+            })
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("client-{}", state.next_id));
+        // Replace a previous connection with the same client id (EventSource reconnect).
+        state.subscribers.retain(|sub| sub.client != client);
+        let (sender, receiver) = mpsc::channel();
+        state.subscribers.push(CollabSubscriber {
+            client: client.clone(),
+            session: session.map(str::to_string),
+            connected_at_ms: wor_model::now_ms(),
+            sender,
+        });
+        let presence = Self::presence_list(&state, None);
+        let payload = json!({
+            "clients": presence,
+            "count": presence.len(),
+            "timestamp_ms": wor_model::now_ms(),
+        });
+        Self::send_all(&mut state, "presence", &payload);
+        (client, receiver, presence)
+    }
+
+    fn unregister(&self, client: &str) {
+        let mut state = self.lock();
+        let before = state.subscribers.len();
+        state.subscribers.retain(|sub| sub.client != client);
+        if state.subscribers.len() != before {
+            self.broadcast_presence(&mut state);
+        }
+    }
+
+    fn broadcast(&self, event: &str, data: &Value) {
+        let mut state = self.lock();
+        Self::send_all(&mut state, event, data);
+    }
+
+    fn presence(&self, session: Option<&str>) -> Vec<CollabClient> {
+        let state = self.lock();
+        Self::presence_list(&state, session)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct HttpConfig {
@@ -112,10 +242,11 @@ pub fn spawn(api: Arc<dyn SystemApi>, config: HttpConfig) -> Result<ServerHandle
     let stop = Arc::new(AtomicBool::new(false));
     let stop_for_thread = Arc::clone(&stop);
     let bind_for_thread = config.bind.clone();
+    let hub = CollaborationHub::new();
     let join = thread::Builder::new()
         .name("wor-http".to_string())
         .spawn(move || {
-            accept_loop(listener, api, config, stop_for_thread, bind_for_thread);
+            accept_loop(listener, api, config, stop_for_thread, bind_for_thread, hub);
         })
         .map_err(HttpError::Io)?;
     Ok(ServerHandle {
@@ -137,6 +268,7 @@ fn accept_loop(
     config: HttpConfig,
     stop: Arc<AtomicBool>,
     bind: String,
+    hub: CollaborationHub,
 ) {
     loop {
         if stop.load(Ordering::SeqCst) {
@@ -146,9 +278,11 @@ fn accept_loop(
             Ok((stream, _peer)) => {
                 let api = Arc::clone(&api);
                 let config = config.clone();
+                let hub = hub.clone();
+                let stop = Arc::clone(&stop);
                 let _ = thread::Builder::new()
                     .name("wor-http-conn".to_string())
-                    .spawn(move || handle_connection(stream, api, config));
+                    .spawn(move || handle_connection(stream, api, config, hub, stop));
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(5));
@@ -253,7 +387,13 @@ fn read_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>, HttpError
     }))
 }
 
-fn handle_connection(mut stream: TcpStream, api: Arc<dyn SystemApi>, config: HttpConfig) {
+fn handle_connection(
+    mut stream: TcpStream,
+    api: Arc<dyn SystemApi>,
+    config: HttpConfig,
+    hub: CollaborationHub,
+    stop: Arc<AtomicBool>,
+) {
     // On Windows an accepted socket can inherit the listener's non-blocking
     // mode; blocking mode is required for read_line to wait for headers.
     let _ = stream.set_nonblocking(false);
@@ -284,7 +424,144 @@ fn handle_connection(mut stream: TcpStream, api: Arc<dyn SystemApi>, config: Htt
         return;
     }
 
-    let (status, body) = match route(&*api, &request) {
+    // Real-time collaboration endpoints (SSE stream, presence, shared draft).
+    if request.method == "POST" && request.path == "/api/collaboration/draft" {
+        let (status, value) = match api.authenticate(collab_token(&request)) {
+            Ok(principal) => {
+                if !principal.can(Permission::Read) {
+                    (
+                        403,
+                        json!({"error": {"code": "forbidden", "message": "read permission required"}}),
+                    )
+                } else {
+                    match serde_json::from_slice::<Value>(&request.body) {
+                        Ok(body) => {
+                            let text = body
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            if text.chars().count() > 4000 {
+                                (
+                                    413,
+                                    json!({"error": {"code": "payload_too_large", "message": "draft text exceeds 4000 characters"}}),
+                                )
+                            } else {
+                                let client = body
+                                    .get("client")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|value| !value.is_empty() && value.len() <= 64)
+                                    .unwrap_or("anonymous")
+                                    .to_string();
+                                let session = body
+                                    .get("session")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|value| !value.is_empty() && value.len() <= 80)
+                                    .map(str::to_string);
+                                let updated_at_ms = wor_model::now_ms();
+                                hub.broadcast(
+                                    "draft",
+                                    &json!({
+                                        "client": client,
+                                        "session": session,
+                                        "text": text,
+                                        "updated_at_ms": updated_at_ms,
+                                    }),
+                                );
+                                (
+                                    200,
+                                    json!({
+                                        "ok": true,
+                                        "client": client,
+                                        "session": session,
+                                        "chars": text.chars().count(),
+                                        "updated_at_ms": updated_at_ms,
+                                    }),
+                                )
+                            }
+                        }
+                        Err(err) => (
+                            400,
+                            json!({"error": {"code": "bad_request", "message": format!("invalid draft JSON: {err}")}}),
+                        ),
+                    }
+                }
+            }
+            Err(err) => (
+                err.status_code(),
+                json!({"error": {"code": err.code(), "message": err.message()}}),
+            ),
+        };
+        let body = serde_json::to_vec(&value).unwrap_or_default();
+        let _ = write_response(&mut stream, status, JSON_CONTENT_TYPE, &body, &config);
+        return;
+    }
+    if request.method == "GET" && request.path == "/api/collaboration/stream" {
+        handle_collab_stream(stream, &*api, &config, &hub, &stop, &request);
+        return;
+    }
+    if request.method == "GET" && request.path == "/api/collaboration/presence" {
+        let token = collab_token(&request);
+        let (status, value) = match api.authenticate(token) {
+            Ok(principal) => {
+                if !principal.can(Permission::Read) {
+                    (
+                        403,
+                        json!({"error": {"code": "forbidden", "message": "read permission required"}}),
+                    )
+                } else {
+                    let session = request
+                        .query
+                        .get("session")
+                        .map(|value| value.trim())
+                        .filter(|value| !value.is_empty());
+                    let clients = hub.presence(session);
+                    (200, json!({"clients": clients, "count": clients.len()}))
+                }
+            }
+            Err(err) => (
+                err.status_code(),
+                json!({"error": {"code": err.code(), "message": err.message()}}),
+            ),
+        };
+        let body = serde_json::to_vec(&value).unwrap_or_default();
+        let _ = write_response(&mut stream, status, JSON_CONTENT_TYPE, &body, &config);
+        return;
+    }
+
+    let routed = route(&*api, &request);
+    if request.method == "POST"
+        && request.path == "/api/commands"
+        && let Ok((_, value)) = &routed
+        && let Ok(parsed) = serde_json::from_slice::<Value>(&request.body)
+    {
+        let line = parsed
+            .get("input")
+            .or_else(|| parsed.get("command"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let command = line.split_whitespace().next().unwrap_or("").to_string();
+        let session = extract_session_flag(line);
+        let origin_client = request
+            .headers
+            .get("x-wor-client")
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty() && value.len() <= 64)
+            .map(str::to_string);
+        hub.broadcast(
+            "command",
+            &json!({
+                "command": command,
+                "session": session,
+                "client": origin_client,
+                "ok": value.get("ok").and_then(Value::as_bool).unwrap_or(false),
+                "timestamp_ms": wor_model::now_ms(),
+            }),
+        );
+    }
+    let (status, body) = match routed {
         Ok((status, value)) => (
             status,
             serde_json::to_vec(&value).unwrap_or_else(|_| b"null".to_vec()),
@@ -296,6 +573,144 @@ fn handle_connection(mut stream: TcpStream, api: Arc<dyn SystemApi>, config: Htt
         ),
     };
     let _ = write_response(&mut stream, status, JSON_CONTENT_TYPE, &body, &config);
+}
+
+fn collab_token(req: &HttpRequest) -> Option<&str> {
+    if let Some(token) = req
+        .headers
+        .get("authorization")
+        .and_then(|header| bearer_token(header))
+    {
+        return Some(token);
+    }
+    req.query
+        .get("token")
+        .map(String::as_str)
+        .filter(|value| !value.is_empty())
+}
+
+/// Extract `--session=<name>` (quoted or bare) from a command line.
+fn extract_session_flag(line: &str) -> Option<String> {
+    let marker = "--session=";
+    let start = line.find(marker)? + marker.len();
+    let rest = &line[start..];
+    let value = if let Some(stripped) = rest.strip_prefix('"') {
+        stripped.split('"').next().unwrap_or("")
+    } else {
+        rest.split_whitespace().next().unwrap_or("")
+    };
+    let value = value.trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
+fn write_sse(stream: &mut TcpStream, event: &str, data: &Value) -> std::io::Result<()> {
+    let payload = format!("event: {event}\ndata: {data}\n\n");
+    stream.write_all(payload.as_bytes())?;
+    stream.flush()
+}
+
+fn handle_collab_stream(
+    mut stream: TcpStream,
+    api: &dyn SystemApi,
+    config: &HttpConfig,
+    hub: &CollaborationHub,
+    stop: &Arc<AtomicBool>,
+    request: &HttpRequest,
+) {
+    let principal = match api.authenticate(collab_token(request)) {
+        Ok(principal) => principal,
+        Err(err) => {
+            let body = serde_json::to_vec(
+                &json!({"error": {"code": err.code(), "message": err.message()}}),
+            )
+            .unwrap_or_default();
+            let _ = write_response(
+                &mut stream,
+                err.status_code(),
+                JSON_CONTENT_TYPE,
+                &body,
+                config,
+            );
+            return;
+        }
+    };
+    if !principal.can(Permission::Read) {
+        let body = serde_json::to_vec(
+            &json!({"error": {"code": "forbidden", "message": "read permission required"}}),
+        )
+        .unwrap_or_default();
+        let _ = write_response(&mut stream, 403, JSON_CONTENT_TYPE, &body, config);
+        return;
+    }
+    let session = request
+        .query
+        .get("session")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty() && value.len() <= 80)
+        .map(str::to_string);
+    let (client, receiver, presence) = hub.register(
+        request.query.get("client").map(String::as_str),
+        session.as_deref(),
+    );
+    let mut head = String::from(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n",
+    );
+    if let Some(origin) = &config.cors_origin {
+        head.push_str(&format!("Access-Control-Allow-Origin: {origin}\r\n"));
+        head.push_str("Vary: Origin\r\n");
+    }
+    head.push_str("\r\n");
+    if stream
+        .write_all(head.as_bytes())
+        .and_then(|_| stream.flush())
+        .is_err()
+    {
+        hub.unregister(&client);
+        return;
+    }
+    let hello = json!({
+        "client": client,
+        "session": session,
+        "connected_at_ms": wor_model::now_ms(),
+        "count": presence.len(),
+        "presence": presence,
+    });
+    if write_sse(&mut stream, "hello", &hello).is_err() {
+        hub.unregister(&client);
+        return;
+    }
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let mut last_ping = Instant::now();
+    while !stop.load(Ordering::SeqCst) {
+        match receiver.recv_timeout(Duration::from_millis(250)) {
+            Ok((event, data)) => {
+                if write_sse(&mut stream, &event, &data).is_err() {
+                    break;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                // Probe the connection with a periodic SSE comment so dead
+                // clients are detected even when nothing is broadcast.
+                if last_ping.elapsed() >= Duration::from_secs(3) {
+                    if stream
+                        .write_all(b": ping\n\n")
+                        .and_then(|_| stream.flush())
+                        .is_err()
+                    {
+                        break;
+                    }
+                    last_ping = Instant::now();
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    hub.unregister(&client);
 }
 
 fn write_response(
@@ -682,6 +1097,11 @@ mod tests {
         ) -> Result<wor_model::CommandResponse, ApiError> {
             if input == "status" {
                 Ok(wor_model::CommandResponse::ok_data("WOR", self.status(p)?))
+            } else if input.starts_with("chat ") {
+                Ok(wor_model::CommandResponse::ok_data(
+                    "chat-ok",
+                    json!({"reply": "ok"}),
+                ))
             } else {
                 Ok(wor_model::CommandResponse::err(format!(
                     "unknown command '{input}'"
@@ -1012,5 +1432,207 @@ mod tests {
         assert!(truthy("TRUE"));
         assert!(!truthy("0"));
         let _ = BTreeMap::<String, String>::new();
+    }
+
+    struct SseStream {
+        reader: BufReader<TcpStream>,
+        buf: String,
+    }
+
+    fn open_sse(addr: SocketAddr, target: &str) -> SseStream {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let request = format!(
+            "GET {target} HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\nAccept: text/event-stream\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut head = String::new();
+        loop {
+            let mut line = String::new();
+            let read = reader.read_line(&mut line).unwrap();
+            assert!(read > 0, "SSE handshake closed early");
+            head.push_str(&line);
+            if line == "\r\n" || line == "\n" {
+                break;
+            }
+        }
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert!(
+            head.to_ascii_lowercase().contains("text/event-stream"),
+            "{head}"
+        );
+        SseStream {
+            reader,
+            buf: String::new(),
+        }
+    }
+
+    impl SseStream {
+        fn next_event(&mut self) -> (String, Value) {
+            loop {
+                if let Some(position) = self.buf.find("\n\n") {
+                    let block = self.buf[..position].to_string();
+                    self.buf.drain(..position + 2);
+                    let mut event = String::new();
+                    let mut data = String::new();
+                    for line in block.lines() {
+                        if let Some(rest) = line.strip_prefix("event: ") {
+                            event = rest.trim().to_string();
+                        } else if let Some(rest) = line.strip_prefix("data: ") {
+                            data.push_str(rest);
+                        }
+                    }
+                    if event.is_empty() {
+                        continue;
+                    }
+                    return (
+                        event,
+                        serde_json::from_str(&data).expect("SSE data must be JSON"),
+                    );
+                }
+                let mut chunk = [0u8; 4096];
+                let read = self.reader.read(&mut chunk).expect("SSE read failed");
+                assert!(read > 0, "SSE stream closed unexpectedly");
+                self.buf.push_str(&String::from_utf8_lossy(&chunk[..read]));
+            }
+        }
+
+        fn wait_event(&mut self, name: &str) -> Value {
+            for _ in 0..30 {
+                let (event, data) = self.next_event();
+                if event == name {
+                    return data;
+                }
+            }
+            panic!("SSE event '{name}' was not received");
+        }
+
+        fn wait_presence_count(&mut self, expected: u64) -> Value {
+            for _ in 0..30 {
+                let data = self.wait_event("presence");
+                if data["count"].as_u64() == Some(expected) {
+                    return data;
+                }
+            }
+            panic!("SSE presence count {expected} was not received");
+        }
+    }
+
+    #[test]
+    fn collaboration_stream_broadcasts_presence_drafts_and_commands() {
+        let (handle, addr) = start(false, None);
+        let mut first = open_sse(
+            addr,
+            "/api/collaboration/stream?client=win-a&session=room-1",
+        );
+        let hello = first.wait_event("hello");
+        assert_eq!(hello["client"], "win-a");
+        assert_eq!(hello["session"], "room-1");
+        assert_eq!(hello["count"], 1);
+        assert_eq!(hello["presence"][0]["client"], "win-a");
+        let presence_one = first.wait_presence_count(1);
+        assert_eq!(presence_one["clients"][0]["session"], "room-1");
+
+        let mut second = open_sse(
+            addr,
+            "/api/collaboration/stream?client=win-b&session=room-1",
+        );
+        let hello_b = second.wait_event("hello");
+        assert_eq!(hello_b["client"], "win-b");
+        assert_eq!(hello_b["count"], 2);
+        second.wait_presence_count(2);
+        let presence_two = first.wait_presence_count(2);
+        let clients = presence_two["clients"].as_array().unwrap();
+        assert!(clients.iter().any(|client| client["client"] == "win-a"));
+        assert!(clients.iter().any(|client| client["client"] == "win-b"));
+
+        let (status, _, body) = request(
+            addr,
+            "GET",
+            "/api/collaboration/presence?session=room-1",
+            None,
+            None,
+        );
+        assert_eq!(status, 200);
+        let snapshot: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(snapshot["count"], 2);
+        assert_eq!(snapshot["clients"].as_array().unwrap().len(), 2);
+
+        // Draft broadcast endpoint.
+        let (status, _, body) = request(
+            addr,
+            "POST",
+            "/api/collaboration/draft",
+            None,
+            Some(r#"{"client":"win-a","session":"room-1","text":"shared draft"}"#),
+        );
+        assert_eq!(status, 200, "{body}");
+        let draft_a = first.wait_event("draft");
+        assert_eq!(draft_a["text"], "shared draft");
+        assert_eq!(draft_a["client"], "win-a");
+        assert_eq!(draft_a["session"], "room-1");
+        let draft_b = second.wait_event("draft");
+        assert_eq!(draft_b["text"], "shared draft");
+
+        // A command executed by any client is fanned out with its session.
+        let (status, _, _) = request(
+            addr,
+            "POST",
+            "/api/commands",
+            None,
+            Some(r#"{"input":"chat cross-window hello --session=room-1"}"#),
+        );
+        assert_eq!(status, 200);
+        let command_a = first.wait_event("command");
+        assert_eq!(command_a["command"], "chat");
+        assert_eq!(command_a["session"], "room-1");
+        assert_eq!(command_a["ok"], true);
+        let command_b = second.wait_event("command");
+        assert_eq!(command_b["session"], "room-1");
+        assert_eq!(command_b["command"], "chat");
+
+        let (status, _, _) = request(
+            addr,
+            "POST",
+            "/api/commands",
+            None,
+            Some(r#"{"input":"status"}"#),
+        );
+        assert_eq!(status, 200);
+        let status_event = first.wait_event("command");
+        assert_eq!(status_event["command"], "status");
+        assert!(status_event["session"].is_null());
+
+        // Closing the second window drops it from presence for the first.
+        drop(second);
+        let (status, _, _) = request(
+            addr,
+            "POST",
+            "/api/commands",
+            None,
+            Some(r#"{"input":"status"}"#),
+        );
+        assert_eq!(status, 200);
+        let presence_left = first.wait_presence_count(1);
+        assert_eq!(presence_left["clients"][0]["client"], "win-a");
+        let (status, _, body) = request(addr, "GET", "/api/collaboration/presence", None, None);
+        assert_eq!(status, 200);
+        let final_snapshot: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(final_snapshot["count"], 1);
+
+        // Invalid token is rejected before opening the stream.
+        let (status, _, _) = request(
+            addr,
+            "GET",
+            "/api/collaboration/stream?token=wrong",
+            None,
+            None,
+        );
+        assert_eq!(status, 401);
+        drop(first);
+        handle.shutdown();
     }
 }

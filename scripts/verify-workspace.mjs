@@ -444,6 +444,74 @@ async function main() {
     return { status: response.status, ...body };
   };
 
+  // Minimal SSE reader over fetch streaming (used for collaboration checks).
+  const openSse = async (path) => {
+    const controller = new AbortController();
+    const response = await fetch(`${base}${path}`, {
+      signal: controller.signal,
+      headers: { Accept: 'text/event-stream' }
+    });
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const events = [];
+    let buffer = '';
+    let closed = false;
+    let cursor = 0;
+    const pump = (async () => {
+      try {
+        while (!closed) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let index;
+          while ((index = buffer.indexOf('\n\n')) >= 0) {
+            const block = buffer.slice(0, index);
+            buffer = buffer.slice(index + 2);
+            let event = '';
+            const dataLines = [];
+            for (const line of block.split('\n')) {
+              if (line.startsWith('event: ')) event = line.slice(7).trim();
+              else if (line.startsWith('data: ')) dataLines.push(line.slice(6));
+            }
+            if (event && dataLines.length > 0) {
+              try {
+                events.push({ event, data: JSON.parse(dataLines.join('\n')) });
+              } catch {
+                // ignore malformed data blocks
+              }
+            }
+          }
+        }
+      } catch {
+        // aborted by close()
+      }
+    })();
+    const waitFor = async (name, predicate = () => true, timeoutMs = 8000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        for (let index = cursor; index < events.length; index += 1) {
+          const item = events[index];
+          if (item.event === name && predicate(item.data)) {
+            cursor = index + 1;
+            return item.data;
+          }
+        }
+        await sleep(25);
+      }
+      throw new Error(`timed out waiting for SSE event '${name}' (seen: ${events.map((e) => e.event).join(',')})`);
+    };
+    return {
+      response,
+      events,
+      waitFor,
+      close: () => {
+        closed = true;
+        controller.abort();
+        void pump;
+      }
+    };
+  };
+
   try {
     let ready = false;
     for (let i = 0; i < 60; i += 1) {
@@ -2039,6 +2107,86 @@ async function main() {
         /HTTP 401/.test(oauthAfterLogout.output) &&
         oauthRemoved.ok,
       oauthAfterLogout.output.slice(0, 100)
+    );
+
+    // Real-time collaboration: SSE presence, shared draft and command fan-out.
+    const collabRoom = 'room-verify';
+    const sseA = await openSse(
+      `/api/collaboration/stream?client=verify-win-a&session=${collabRoom}`
+    );
+    const helloA = await sseA.waitFor('hello');
+    const presenceOne = await sseA.waitFor('presence', (data) => data.count === 1);
+    const sseB = await openSse(
+      `/api/collaboration/stream?client=verify-win-b&session=${collabRoom}`
+    );
+    const helloB = await sseB.waitFor('hello', (data) => data.count === 2);
+    const presenceTwo = await sseA.waitFor('presence', (data) => data.count === 2);
+    const presenceResponse = await fetch(
+      `${base}/api/collaboration/presence?session=${collabRoom}`
+    );
+    const presenceSnapshot = await presenceResponse.json();
+    check(
+      'collaboration SSE streams hello/presence and /api/collaboration/presence lists connected windows',
+      sseA.response.ok &&
+        String(sseA.response.headers.get('content-type')).includes('text/event-stream') &&
+        helloA.client === 'verify-win-a' &&
+        helloA.session === collabRoom &&
+        presenceOne.count === 1 &&
+        helloB.count === 2 &&
+        presenceTwo.clients.some((client) => client.client === 'verify-win-b') &&
+        presenceResponse.status === 200 &&
+        presenceSnapshot.count === 2 &&
+        presenceSnapshot.clients.length === 2,
+      `clients=${presenceSnapshot.count} hello=${helloA.client}/${helloB.client}`
+    );
+    const draftResponse = await fetch(`${base}/api/collaboration/draft`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client: 'verify-win-a',
+        session: collabRoom,
+        text: 'shared draft text'
+      })
+    });
+    const draftResult = await draftResponse.json();
+    const draftA = await sseA.waitFor('draft', (data) => data.text === 'shared draft text');
+    const draftB = await sseB.waitFor('draft', (data) => data.text === 'shared draft text');
+    const chatCommand = await command(`chat cross-window verify --session=${collabRoom}`);
+    const commandA = await sseA.waitFor(
+      'command',
+      (data) => data.command === 'chat' && data.session === collabRoom && data.ok === true
+    );
+    const commandB = await sseB.waitFor(
+      'command',
+      (data) => data.command === 'chat' && data.session === collabRoom && data.ok === true
+    );
+    check(
+      'collaboration broadcasts shared drafts and command events with session to every window',
+      draftResponse.status === 200 &&
+        draftResult.ok === true &&
+        draftResult.chars === 17 &&
+        draftA.client === 'verify-win-a' &&
+        draftB.session === collabRoom &&
+        chatCommand.ok === true &&
+        commandA.command === 'chat' &&
+        commandB.session === collabRoom,
+      `draft=${draftResult.chars} command=${commandA.command} session=${commandA.session}`
+    );
+    sseB.close();
+    await command('status');
+    const presenceAfter = await sseA.waitFor(
+      'presence',
+      (data) => data.count === 1 && data.clients[0]?.client === 'verify-win-a'
+    );
+    const presenceAfterResponse = await fetch(`${base}/api/collaboration/presence`);
+    const presenceAfterSnapshot = await presenceAfterResponse.json();
+    sseA.close();
+    check(
+      'closing one window removes it from collaboration presence for the remaining window',
+      presenceAfter.count === 1 &&
+        presenceAfter.clients[0].client === 'verify-win-a' &&
+        presenceAfterSnapshot.count === 1,
+      `remaining=${presenceAfter.clients[0]?.client}`
     );
 
     // Desktop packaging: portable bundle with release manifest + checksums.

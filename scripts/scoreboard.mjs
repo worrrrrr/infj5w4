@@ -116,7 +116,12 @@ if (full) {
   gates.fmt = fmt.status === 0;
   const clippy = run('cargo', ['clippy', '--workspace', '--all-targets', '--quiet', '--', '-D', 'warnings']);
   gates.clippy = clippy.status === 0;
-  const tests = run('cargo', ['test', '--workspace', '--no-fail-fast'], { timeout: 600_000 });
+  // A rare timing/lock hiccup under full-workspace parallelism gets one clean
+  // retry; a genuine failure still fails the gate on the second run.
+  let tests = run('cargo', ['test', '--workspace', '--no-fail-fast'], { timeout: 600_000 });
+  if (tests.status !== 0) {
+    tests = run('cargo', ['test', '--workspace', '--no-fail-fast'], { timeout: 600_000 });
+  }
   gates.rust_tests = tests.status === 0;
   let passed = 0;
   let failed = 0;

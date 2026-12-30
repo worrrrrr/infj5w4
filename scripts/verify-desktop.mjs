@@ -7,7 +7,7 @@
 // reading).
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createServer } from 'node:http';
+import { createServer, get as httpGet } from 'node:http';
 import {
   mkdtempSync,
   rmSync,
@@ -80,6 +80,54 @@ const run = (args) => {
     stderr: (result.stderr || '').trim()
   };
 };
+
+/** Open a peer SSE collaboration stream (simulates a second window). */
+function openPeerSse(url) {
+  return new Promise((resolvePeer, rejectPeer) => {
+    const req = httpGet(url, (res) => {
+      const headersOk =
+        res.statusCode === 200 &&
+        String(res.headers['content-type'] || '').includes('text/event-stream');
+      if (!headersOk) {
+        let errorBody = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => (errorBody += chunk));
+        res.on('end', () =>
+          resolvePeer({ req, res, events: [], headersOk: false, body: errorBody.slice(0, 200) })
+        );
+        return;
+      }
+      res.setEncoding('utf8');
+      const events = [];
+      let buffer = '';
+      res.on('data', (chunk) => {
+        buffer += chunk;
+        let index;
+        while ((index = buffer.indexOf('\n\n')) >= 0) {
+          const block = buffer.slice(0, index);
+          buffer = buffer.slice(index + 2);
+          let event = '';
+          let data = '';
+          for (const line of block.split('\n')) {
+            if (line.startsWith('event: ')) event = line.slice(7).trim();
+            else if (line.startsWith('data: ')) data += line.slice(6);
+          }
+          if (event && data) {
+            try {
+              events.push({ event, data: JSON.parse(data) });
+            } catch {
+              // ignore malformed blocks
+            }
+          }
+        }
+      });
+      resolvePeer({ req, res, events, headersOk });
+    });
+    req.on('error', (err) => {
+      if (err.code !== 'ECONNRESET') rejectPeer(err);
+    });
+  });
+}
 
 /** Mock OpenAI-compatible provider for the AI chat / usage footer UI checks. */
 function startMockProvider(port) {
@@ -717,6 +765,91 @@ async function runUiTests(desktopUrl, mcpUrl) {
     );
     await fill('#workspace-input', '');
     await sleep(100);
+
+    // 2a2b. Real-time collaboration: presence across two windows and live
+    // session sync when a peer executes a command for the same session.
+    await waitFor(
+      `(() => {
+        const chip = document.querySelector('.presence-chip');
+        return Boolean(chip && chip.getAttribute('data-clients') === '1');
+      })()`,
+      'single-window collaboration presence',
+      15000
+    );
+    const collabSession = await evaluate(
+      `(() => {
+        const text = document.querySelector('.composer-head')?.innerText || '';
+        const match = text.match(/session:\\s*(\\S+)/);
+        return match ? match[1] : 'web';
+      })()`
+    );
+    const collabBase = desktopUrl.replace(/\/+$/, '');
+    const peer = await openPeerSse(
+      `${collabBase}/api/collaboration/stream?client=peer-ui&session=${encodeURIComponent(collabSession)}`
+    );
+    if (!peer.headersOk) {
+      throw new Error(
+        `peer collaboration stream did not open as text/event-stream (status=${peer.res.statusCode} ct=${peer.res.headers['content-type']} body=${peer.body})`
+      );
+    }
+    const presenceTwoUi = await waitFor(
+      `(() => {
+        const chip = document.querySelector('.presence-chip');
+        return chip && chip.getAttribute('data-clients') === '2' && chip.innerText.includes('2 windows')
+          ? { count: chip.getAttribute('data-clients'), title: chip.getAttribute('title') || '' }
+          : false;
+      })()`,
+      'two-window collaboration presence',
+      15000
+    );
+    check(
+      'headless UI: collaboration presence updates when a second window connects (1 -> 2)',
+      Boolean(presenceTwoUi && String(presenceTwoUi.title).includes('peer-ui')),
+      String(presenceTwoUi?.title || '').slice(0, 80)
+    );
+    const remoteCommandResponse = await fetch(`${collabBase}/api/commands`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ input: `chat cross-window sync hello --session=${collabSession}` })
+    });
+    const remoteCommand = await remoteCommandResponse.json();
+    const syncedUi = await waitFor(
+      `(() => {
+        const text = document.querySelector('.chat-messages')?.innerText || '';
+        return text.includes('cross-window sync hello') &&
+          text.includes('mock-ui-reply: cross-window sync hello')
+          ? true
+          : false;
+      })()`,
+      'remote command synced into the shared session',
+      15000
+    );
+    check(
+      'headless UI: a command executed by another window syncs into the shared session in real time',
+      remoteCommand.ok === true && syncedUi === true,
+      `session=${collabSession}`
+    );
+    peer.req.destroy();
+    await fetch(`${collabBase}/api/commands`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ input: 'status' })
+    });
+    const presenceOneAgain = await waitFor(
+      `(() => {
+        const chip = document.querySelector('.presence-chip');
+        return chip && chip.getAttribute('data-clients') === '1' && chip.innerText.includes('1 window')
+          ? true
+          : false;
+      })()`,
+      'presence back to one window',
+      15000
+    );
+    check(
+      'headless UI: closing the peer window drops it from collaboration presence (2 -> 1)',
+      presenceOneAgain === true,
+      '1 window'
+    );
 
     // 2a3. Image attachment / vision: attach a PNG, send it in Chat mode.
     await evaluate(`(() => {
