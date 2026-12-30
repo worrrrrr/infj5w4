@@ -13,6 +13,7 @@ mod api;
 mod commands;
 mod error;
 mod external;
+pub mod permissions;
 mod schedules;
 mod tasks;
 
@@ -143,6 +144,7 @@ pub(crate) struct CoreInner {
     pub(crate) startup_warnings: RwLock<Vec<String>>,
     pub(crate) schedules: Mutex<Vec<schedules::Schedule>>,
     pub(crate) schedule_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    pub(crate) session_permissions: Mutex<HashMap<String, String>>,
 }
 
 impl CoreInner {
@@ -450,6 +452,12 @@ impl Core {
         let events = EventBus::new(config.storage.event_history);
         let workers = config.scheduler.workers;
         let schedules = schedules::load(&storage);
+        let session_permissions: HashMap<String, String> = storage
+            .get_kv("session_permissions")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
 
         let inner = Arc::new(CoreInner {
             config: RwLock::new(config.clone()),
@@ -469,6 +477,7 @@ impl Core {
             startup_warnings: RwLock::new(Vec::new()),
             schedules: Mutex::new(schedules),
             schedule_worker: Mutex::new(None),
+            session_permissions: Mutex::new(session_permissions),
         });
         let core = Self { inner };
 
@@ -700,6 +709,55 @@ impl Core {
     /// Persisted schedules (automations) in creation order.
     pub fn schedules(&self) -> Vec<Schedule> {
         lock_mutex(&self.inner.schedules).clone()
+    }
+
+    /// Effective permission preset for `session` (`workspace_write` by default).
+    pub fn session_permission(&self, session: &str) -> String {
+        lock_mutex(&self.inner.session_permissions)
+            .get(session)
+            .cloned()
+            .unwrap_or_else(|| permissions::DEFAULT_PRESET.to_string())
+    }
+
+    /// All explicit session permission overrides.
+    pub fn session_permissions(&self) -> HashMap<String, String> {
+        lock_mutex(&self.inner.session_permissions).clone()
+    }
+
+    /// Set the permission preset for `session`. `full_access` must be
+    /// acknowledged explicitly by the caller (the command requires `--confirm`).
+    pub fn set_session_permission(&self, session: &str, preset: &str) -> Result<String, String> {
+        let canonical = permissions::canonical(preset).ok_or_else(|| {
+            format!("unknown permission preset '{preset}' (expected read_only, workspace_write or full_access)")
+        })?;
+        {
+            let mut guard = lock_mutex(&self.inner.session_permissions);
+            if canonical == permissions::DEFAULT_PRESET {
+                guard.remove(session);
+            } else {
+                guard.insert(session.to_string(), canonical.to_string());
+            }
+            if let Ok(raw) = serde_json::to_string(&*guard) {
+                let _ = self.inner.storage.put_kv("session_permissions", &raw);
+            }
+        }
+        Ok(canonical.to_string())
+    }
+
+    /// Remove a session permission override; returns true if one existed.
+    pub fn reset_session_permission(&self, session: &str) -> bool {
+        let mut guard = lock_mutex(&self.inner.session_permissions);
+        let removed = guard.remove(session).is_some();
+        if removed && let Ok(raw) = serde_json::to_string(&*guard) {
+            let _ = self.inner.storage.put_kv("session_permissions", &raw);
+        }
+        removed
+    }
+
+    /// Check whether `capability` may run in `session` under its preset.
+    pub fn check_permission_preset(&self, session: &str, capability: &str) -> Result<(), String> {
+        let preset = self.session_permission(session);
+        permissions::check(&preset, capability)
     }
 
     pub fn config_path(&self) -> PathBuf {

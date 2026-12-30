@@ -10,6 +10,7 @@
 		model = $bindable('rules'),
 		effort = $bindable('auto'),
 		attachments = $bindable<ChatAttachment[]>([]),
+		permission,
 		modelOptions,
 		modelsBusy,
 		modelsError,
@@ -22,6 +23,7 @@
 		onexport,
 		onclear,
 		onstatus,
+		onpermission,
 		onerror
 	}: {
 		value?: string;
@@ -29,6 +31,7 @@
 		model?: string;
 		effort?: string;
 		attachments?: ChatAttachment[];
+		permission: string;
 		modelOptions: string[];
 		modelsBusy: boolean;
 		modelsError: string | null;
@@ -41,12 +44,37 @@
 		onexport: () => void;
 		onclear: () => void;
 		onstatus: () => void;
+		onpermission: (preset: string, confirm: boolean) => Promise<boolean>;
 		onerror: (message: string | null) => void;
 	} = $props();
 
 	let menuOpen = $state(false);
+	let pendingFullAccess = $state(false);
 	let fileInputEl: HTMLInputElement | undefined = $state();
 	let planReturnMode = $state<'build' | 'chat'>('chat');
+
+	async function onPermissionChange(event: Event): Promise<void> {
+		const select = event.currentTarget as HTMLSelectElement;
+		const value = select.value;
+		if (value === 'full_access') {
+			// Require explicit risk acknowledgement before enabling Full access.
+			pendingFullAccess = true;
+			select.value = permission;
+			return;
+		}
+		pendingFullAccess = false;
+		const ok = await onpermission(value, false);
+		if (!ok) select.value = permission;
+	}
+
+	async function confirmFullAccess(): Promise<void> {
+		pendingFullAccess = false;
+		const ok = await onpermission('full_access', true);
+		if (!ok) {
+			const select = document.querySelector('select[aria-label="Permission"]') as HTMLSelectElement | null;
+			if (select) select.value = permission;
+		}
+	}
 
 	function submit(): void {
 		if (busy || !value.trim()) return;
@@ -257,6 +285,18 @@
 					<option value="plan">Plan</option>
 				</select>
 			</label>
+			<label class="tool-select" title="Permission preset ของ session นี้ (คุมว่า tools ไหนรันได้)">
+				<span>Permission</span>
+				<select
+					value={permission}
+					onchange={onPermissionChange}
+					aria-label="Permission"
+				>
+					<option value="read_only">Read Only</option>
+					<option value="workspace_write">Workspace Write</option>
+					<option value="full_access">Full access</option>
+				</select>
+			</label>
 			<label class="tool-select" title={mode === 'chat' ? 'โมเดลของโหมด Chat' : 'Model ใช้กับโหมด Chat'}>
 				<span>Model</span>
 				<select
@@ -298,4 +338,16 @@
 			</svg>
 		</Button>
 	</div>
+	{#if pendingFullAccess}
+		<div class="permission-confirm" role="alert">
+			<span>
+				<strong>Full access</strong> อนุญาตทุก capability รวม external/process/remote backends —
+				ต้องยืนยันก่อนเปิดใช้
+			</span>
+			<button type="button" class="permission-confirm-btn" onclick={confirmFullAccess}>
+				ยืนยัน Full access
+			</button>
+			<button type="button" class="panel-btn" onclick={() => (pendingFullAccess = false)}>ยกเลิก</button>
+		</div>
+	{/if}
 </form>

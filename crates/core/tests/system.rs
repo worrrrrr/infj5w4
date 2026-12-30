@@ -873,7 +873,22 @@ fn commands_cover_the_builtin_language() {
     assert!(
         unknown_cap
             .output
-            .contains("no backend provides capability")
+            .contains("blocked by workspace_write permission preset"),
+        "{}",
+        unknown_cap.output
+    );
+    assert!(
+        core.execute_line(&ctx, "permission set full_access --confirm")
+            .ok
+    );
+    let unknown_cap = core.execute_line(&ctx, "run nope.nope x=1");
+    assert!(!unknown_cap.ok);
+    assert!(
+        unknown_cap
+            .output
+            .contains("no backend provides capability"),
+        "{}",
+        unknown_cap.output
     );
 
     // Submit + task list/show/wait/cancel.
@@ -1202,4 +1217,139 @@ fn schedule_ticker_runs_one_shot_and_recurring_schedules() {
         events.output
     );
     core.shutdown().unwrap();
+}
+
+#[test]
+fn permission_presets_gate_capabilities_and_require_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+
+    let show = core.execute_line(&ctx, "permission show --session=perm-a");
+    assert!(show.ok, "{}", show.output);
+    assert_eq!(show.data["preset"], "workspace_write");
+    assert_eq!(show.data["is_default"], true);
+    let list = core.execute_line(&ctx, "permission list");
+    assert!(list.ok, "{}", list.output);
+    assert_eq!(list.data["presets"].as_array().unwrap().len(), 3);
+
+    // Read Only: blocks mutating tools but allows math/astro and file reads.
+    let set = core.execute_line(&ctx, "permission set read-only --session=perm-a");
+    assert!(set.ok, "{}", set.output);
+    assert_eq!(set.data["preset"], "read_only");
+    let blocked_shell = core.execute_line(
+        &ctx,
+        r#"run shell.exec command="echo nope" --session=perm-a"#,
+    );
+    assert!(!blocked_shell.ok);
+    assert!(
+        blocked_shell
+            .output
+            .contains("blocked by read_only permission preset"),
+        "{}",
+        blocked_shell.output
+    );
+    let blocked_submit = core.execute_line(&ctx, "submit shell.exec command=echo --session=perm-a");
+    assert!(!blocked_submit.ok);
+    assert!(
+        blocked_submit.output.contains("permission denied"),
+        "{}",
+        blocked_submit.output
+    );
+    let blocked_write = core.execute_line(
+        &ctx,
+        r#"run files.write {"path":"x.txt","content":"x"} --session=perm-a"#,
+    );
+    assert!(!blocked_write.ok);
+    assert!(
+        blocked_write.output.contains("blocked by read_only"),
+        "{}",
+        blocked_write.output
+    );
+    let math = core.execute_line(&ctx, "run math.evaluate expression=2+2 --session=perm-a");
+    assert!(math.ok, "{}", math.output);
+    assert_eq!(math.output, "4");
+    // Other sessions keep the default preset.
+    let default_shell = core.execute_line(&ctx, r#"run shell.exec command="echo ok""#);
+    assert!(default_shell.ok, "{}", default_shell.output);
+
+    // Workspace Write: embedded shell allowed, external capability blocked.
+    let set_ws = core.execute_line(&ctx, "permission set workspace_write --session=perm-a");
+    assert!(set_ws.ok, "{}", set_ws.output);
+    assert_eq!(set_ws.data["preset"], "workspace_write");
+    assert!(!core.session_permissions().contains_key("perm-a"));
+    let shell = core.execute_line(
+        &ctx,
+        r#"run shell.exec command="echo allowed" --session=perm-a"#,
+    );
+    assert!(shell.ok, "{}", shell.output);
+    assert!(
+        core.check_permission_preset("perm-a", "remote.echo")
+            .is_err()
+    );
+
+    // Full access requires explicit --confirm acknowledgement.
+    let no_confirm = core.execute_line(&ctx, "permission set full_access --session=perm-a");
+    assert!(!no_confirm.ok);
+    assert!(
+        no_confirm.output.contains("--confirm"),
+        "{}",
+        no_confirm.output
+    );
+    assert!(
+        core.check_permission_preset("perm-a", "remote.echo")
+            .is_err()
+    );
+    let confirmed = core.execute_line(
+        &ctx,
+        "permission set full_access --session=perm-a --confirm",
+    );
+    assert!(confirmed.ok, "{}", confirmed.output);
+    assert_eq!(confirmed.data["preset"], "full_access");
+    assert!(
+        core.check_permission_preset("perm-a", "remote.echo")
+            .is_ok()
+    );
+
+    // Reset restores the default preset.
+    let reset = core.execute_line(&ctx, "permission reset --session=perm-a");
+    assert!(reset.ok, "{}", reset.output);
+    assert_eq!(reset.data["removed"], true);
+    assert_eq!(reset.data["preset"], "workspace_write");
+    assert!(
+        core.check_permission_preset("perm-a", "remote.echo")
+            .is_err()
+    );
+    let events = core.execute_line(&ctx, "events --limit=20");
+    assert!(
+        events.output.contains("permission_updated"),
+        "{}",
+        events.output
+    );
+    assert!(
+        events.output.contains("workspace_write"),
+        "{}",
+        events.output
+    );
+
+    // Overrides persist across a core restart.
+    assert!(
+        core.execute_line(&ctx, "permission set read_only --session=perm-persist")
+            .ok
+    );
+    let persisted = core.session_permissions();
+    assert_eq!(
+        persisted.get("perm-persist").map(String::as_str),
+        Some("read_only")
+    );
+    core.shutdown().unwrap();
+    drop(core);
+    let reopened = Core::bootstrap(test_config(dir.path())).unwrap();
+    reopened.initialize().unwrap();
+    let show = reopened.execute_line(&ctx, "permission show --session=perm-persist");
+    assert!(show.ok);
+    assert_eq!(show.data["preset"], "read_only");
+    assert_eq!(show.data["is_default"], false);
+    reopened.shutdown().unwrap();
 }

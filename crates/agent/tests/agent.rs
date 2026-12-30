@@ -814,3 +814,33 @@ fn plan_is_pending_and_approve_or_reject_controls_execution() {
     assert_eq!(session.messages.len(), 2);
     assert_eq!(session.messages[0].content, "approve: calculate 2+2");
 }
+
+#[test]
+fn session_permission_preset_blocks_agent_tool_execution() {
+    let (core, _agent, _dir) = setup();
+    core.set_session_permission("restricted", "read_only")
+        .unwrap();
+    let ask = run_line(&core, "ask run echo blocked --session=restricted");
+    assert!(!ask.ok, "{}", ask.output);
+    assert!(
+        ask.output
+            .contains("blocked by read_only permission preset"),
+        "{}",
+        ask.output
+    );
+    let plan = run_line(&core, "plan run echo blocked --session=restricted");
+    assert!(plan.ok, "{}", plan.output);
+    let approve = run_line(&core, "approve --session=restricted");
+    assert!(!approve.ok, "{}", approve.output);
+    assert!(
+        approve
+            .output
+            .contains("blocked by read_only permission preset"),
+        "{}",
+        approve.output
+    );
+    // Read-only tools still execute under the same preset.
+    let math = run_line(&core, "ask calculate 2+2 --session=restricted");
+    assert!(math.ok, "{}", math.output);
+    assert!(math.output.contains("succeeded: 4"), "{}", math.output);
+}

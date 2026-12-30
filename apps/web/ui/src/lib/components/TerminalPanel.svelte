@@ -3,7 +3,10 @@
 	import { errorText, executeCommand, quoteArg } from '#lib/api.ts';
 	import type { TerminalLine } from '#lib/types.ts';
 
-	let { onrefresh }: { onrefresh?: () => Promise<void> | void } = $props();
+	let {
+		onrefresh,
+		session = 'default'
+	}: { onrefresh?: () => Promise<void> | void; session?: string } = $props();
 
 	let terminalInput = $state('');
 	let terminalBusy = $state(false);
@@ -22,7 +25,9 @@
 		terminalBusy = true;
 		terminalLines = [...terminalLines, { id: `c-${Date.now()}`, kind: 'cmd', text: command }];
 		try {
-			const response = await executeCommand(`run shell.exec ${quoteArg(JSON.stringify({ command }))}`);
+			const response = await executeCommand(
+				`run shell.exec ${quoteArg(JSON.stringify({ command }))} --session=${quoteArg(session)}`
+			);
 			const task = response.data as {
 				output?: { stdout?: string; stderr?: string; exit_code?: number; success?: boolean };
 				error?: { message?: string };

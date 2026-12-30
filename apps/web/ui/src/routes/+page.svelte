@@ -103,6 +103,7 @@
 	let chatModelsError = $state<string | null>(null);
 	let chatSettingsReady = $state(false);
 	let modelsRequested = $state(false);
+	let chatPermission = $state('workspace_write');
 	let chatAttachments = $state<ChatAttachment[]>([]);
 	let chatSession = $state('web');
 	let chatBusy = $state(false);
@@ -425,6 +426,37 @@
 		}
 	}
 
+	async function loadSessionPermission(): Promise<void> {
+		const session = chatSession.trim() || 'web';
+		try {
+			const response = await executeCommand(`permission show --session=${quoteArg(session)}`);
+			const data = response.data as { preset?: string } | null;
+			if (response.ok && data?.preset) chatPermission = data.preset;
+		} catch {
+			// Keep the currently displayed preset if the lookup fails.
+		}
+	}
+
+	async function setSessionPermission(preset: string, confirm: boolean): Promise<boolean> {
+		const session = chatSession.trim() || 'web';
+		try {
+			const line = `permission set ${quoteArg(preset)} --session=${quoteArg(session)}${confirm ? ' --confirm' : ''}`;
+			const response = await executeCommand(line);
+			const data = response.data as { preset?: string } | null;
+			if (!response.ok) {
+				chatError = response.output || 'เปลี่ยน permission ไม่สำเร็จ';
+				return false;
+			}
+			chatError = null;
+			if (data?.preset) chatPermission = data.preset;
+			await refreshAll(true);
+			return true;
+		} catch (err) {
+			chatError = errorText(err);
+			return false;
+		}
+	}
+
 	async function loadChatHistory(): Promise<void> {
 		chatError = null;
 		const session = chatSession.trim() || 'web';
@@ -449,6 +481,7 @@
 			chatHistoryLoaded = true;
 			void scrollChatToBottom();
 			void loadSessions();
+			void loadSessionPermission();
 		}
 	}
 
@@ -553,6 +586,7 @@
 		chatHistoryLoaded = true;
 		chatInput = '';
 		chatAttachments = [];
+		chatPermission = 'workspace_write';
 	}
 
 	async function decidePlan(message: ChatMessage, decision: 'approve' | 'reject'): Promise<void> {
@@ -1120,6 +1154,7 @@
 				bind:model={chatModel}
 				bind:effort={chatEffort}
 				bind:attachments={chatAttachments}
+				permission={chatPermission}
 				modelOptions={modelOptions}
 				modelsBusy={chatModelsBusy}
 				modelsError={chatModelsError}
@@ -1132,6 +1167,7 @@
 				onexport={exportCurrentSession}
 				onclear={() => void clearCurrentSession()}
 				onstatus={onComposerStatus}
+				onpermission={(preset, confirm) => setSessionPermission(preset, confirm)}
 				onerror={(message) => (chatError = message)}
 			/>
 		</section>
@@ -1197,7 +1233,7 @@
 					</TabsPanel>
 
 					<TabsPanel value="files">
-						<FilesPanel />
+						<FilesPanel session={chatSession} />
 					</TabsPanel>
 
 					<TabsPanel value="automations">
@@ -1205,7 +1241,7 @@
 					</TabsPanel>
 
 					<TabsPanel value="terminal">
-						<TerminalPanel onrefresh={() => refreshAll(true)} />
+						<TerminalPanel onrefresh={() => refreshAll(true)} session={chatSession} />
 					</TabsPanel>
 					<TabsPanel value="events">
 						<div class="panel-card">

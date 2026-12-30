@@ -2266,6 +2266,40 @@ select.panel-input {
 	overflow-wrap: anywhere;
 }
 
+.permission-confirm {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 8px;
+	padding: 8px 10px;
+	border-radius: 10px;
+	font-size: 12px;
+	line-height: 1.45;
+	color: #ffe0b8;
+	background: rgba(255, 170, 60, 0.12);
+	border: 1px solid rgba(255, 170, 60, 0.4);
+}
+
+.permission-confirm span {
+	flex: 1;
+	min-width: 180px;
+}
+
+.permission-confirm-btn {
+	padding: 5px 10px;
+	border-radius: 8px;
+	font-size: 12px;
+	font-weight: 700;
+	color: #2a1600;
+	background: linear-gradient(135deg, #ffd08a, #ffab4a);
+	border: 1px solid rgba(255, 190, 100, 0.6);
+}
+
+.permission-confirm-btn:hover {
+	filter: brightness(1.06);
+}
+
 .send-button[data-slot="button"] {
 	width: 38px;
 	height: 38px;

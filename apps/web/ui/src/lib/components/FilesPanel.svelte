@@ -4,6 +4,8 @@
 	import { formatBytes, parentPath } from '#lib/format.ts';
 	import type { FileEntry, FileReadResult, FilesTask } from '#lib/types.ts';
 
+	let { session = 'default' }: { session?: string } = $props();
+
 	let fileRootInput = $state('');
 	let fileRoot = $state('');
 	let filesPath = $state('');
@@ -28,7 +30,9 @@
 		filesLoading = true;
 		filesError = null;
 		try {
-			const response = await executeCommand(`run files.list ${filesPayload({ path })}`);
+			const response = await executeCommand(
+				`run files.list ${filesPayload({ path })} --session=${quoteArg(session)}`
+			);
 			const task = response.data as FilesTask | null;
 			if (!response.ok || task?.error || !task?.output) {
 				filesError = task?.error?.message ?? (response.output || 'cannot list files');
@@ -65,7 +69,9 @@
 		}
 		filesError = null;
 		try {
-			const response = await executeCommand(`run files.read ${filesPayload({ path: entry.path })}`);
+			const response = await executeCommand(
+				`run files.read ${filesPayload({ path: entry.path })} --session=${quoteArg(session)}`
+			);
 			const task = response.data as FilesTask | null;
 			if (!response.ok || task?.error || !task?.output) {
 				filesError = task?.error?.message ?? (response.output || 'cannot read file');
@@ -93,7 +99,7 @@
 		filesError = null;
 		try {
 			const response = await executeCommand(
-				`run files.write ${filesPayload({ path: openFile.path, content: fileEditContent })}`
+				`run files.write ${filesPayload({ path: openFile.path, content: fileEditContent })} --session=${quoteArg(session)}`
 			);
 			const task = response.data as FilesTask | null;
 			if (!response.ok || task?.error || !task?.output) {

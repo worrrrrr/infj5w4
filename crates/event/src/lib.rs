@@ -40,6 +40,7 @@ pub enum EventKind {
     AgentRunFailed,
     MemoryUpdated,
     ScheduleTriggered,
+    PermissionUpdated,
 }
 
 impl EventKind {
@@ -69,6 +70,7 @@ impl EventKind {
             EventKind::AgentRunFailed => "agent_run_failed",
             EventKind::MemoryUpdated => "memory_updated",
             EventKind::ScheduleTriggered => "schedule_triggered",
+            EventKind::PermissionUpdated => "permission_updated",
         }
     }
 }

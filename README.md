@@ -127,12 +127,12 @@ cargo run -p wor-desktop --bin wor-desktop -- --check --json
 cargo run -p wor-desktop --bin wor-desktop -- --check-workspace --json
 ```
 
-Neither `--check`, `--check-workspace` nor `--serve-workspace` creates a window or WebView. The automated desktop headless checker verifies the embedded server + built UI + custom `--static-dir`, then starts `--serve-workspace` and drives the built workspace UI through a **headless Edge/Chrome (CDP)** browser: Build-mode chat (`succeeded: 42`), Plan review approve (`succeeded: 4`), Automations add/tick/remove, Files list + open `README.md`, and Reading (4 sections) — no visible window opens:
+Neither `--check`, `--check-workspace` nor `--serve-workspace` creates a window or WebView. The automated desktop headless checker verifies the embedded server + built UI + custom `--static-dir`, then starts `--serve-workspace` and drives the built workspace UI through a **headless Edge/Chrome (CDP)** browser: Build-mode chat (`succeeded: 42`), Plan review approve (`succeeded: 4`), permission confirmation + Read Only block / Workspace Write allow in Terminal, Automations add/tick/remove, Files list + open `README.md`, and Reading (4 sections) — no visible window opens:
 
 ```sh
 cargo build -p wor-desktop
 node scripts/verify-desktop.mjs
-# ALL 13 DESKTOP HEADLESS CHECKS PASSED (no window opened)
+# ALL 16 DESKTOP HEADLESS CHECKS PASSED (no window opened)
 ```
 
 ## Built-in capabilities
@@ -187,6 +187,7 @@ config show|get|set|init|path ...   Inspect or update configuration
 token create|list|revoke ...        Manage API tokens (admin)
 memory sessions|show|rename|fork|clear ...  Inspect, rename, fork or clear agent memory
 schedule list|add|run|remove ...      Manage persisted automations (every_secs / in_secs)
+permission list|show|set|reset ...    Manage per-session presets: read_only / workspace_write / full_access
 ask <goal> [--session=name]         Plan and execute a goal with the agent
 plan <goal> [--session=name]        Show the agent's plan without executing; kept pending for review
 approve [--session=name]            Execute the pending plan created by `plan`
@@ -203,7 +204,7 @@ serve                               Start the HTTP/JSON API and web UI server
 The Svelte web UI provides a three-column workspace modeled after modern agent desktops:
 
 - **Left rail** — Workspace, ดูดวง / Reading, Command, Tasks (badge = currently queued/running tasks only, hidden when idle), Capabilities, Backends, Events, Overview; collapsible and resizable with persisted widths.
-- **Workspace chat** — conversation history per session, plan steps, copy / regenerate message actions, prompt chips and attachments. `Mode` is `Build` (execute tools with the rules planner), `Chat` (real OpenAI-compatible model) or `Plan` (plan only, no execution). In Plan mode the returned plan is held pending and shown as a review card with **อนุมัติ & รัน** (`approve --session=...`) and **ปฏิเสธ** (`reject --session=...`) buttons. `Model` is populated from the provider's real `GET /models` catalog and `Effort` (`Auto`/`Low`/`Medium`/`High`) is sent as `reasoning_effort` to the provider.
+- **Workspace chat** — conversation history per session, plan steps, copy / regenerate message actions, prompt chips and attachments. `Mode` is `Build` (execute tools with the rules planner), `Chat` (real OpenAI-compatible model) or `Plan` (plan only, no execution). In Plan mode the returned plan is held pending and shown as a review card with **อนุมัติ & รัน** (`approve --session=...`) and **ปฏิเสธ** (`reject --session=...`) buttons. `Permission` selects the session preset — `Read Only` (math/astro/files.list/files.read only), `Workspace Write` (embedded tools incl. `shell.exec` and `files.*`) or `Full access` (any capability incl. external backends; the composer shows an inline risk-acknowledgement step and the backend requires `--confirm`). Presets are enforced for `run`/`submit`, Terminal, Files and agent steps (`ask`/`approve`), persisted per session, and reset per new chat. `Model` is populated from the provider's real `GET /models` catalog and `Effort` (`Auto`/`Low`/`Medium`/`High`) is sent as `reasoning_effort` to the provider.
 - **Composer `+` menu** — `Add`: File (attach a text file ≤ 256 KB into the message), Plan mode (toggle, with a blue Plan chip), New chat; `Commands`: Models (refresh catalog), Export JSON, Clear, Status.
 - **Side panel** — Context (system status, appearance themes, quick actions, API token), Sessions (search, rename, fork, archive, export JSON, clear), **Files** (workspace folder picker, directory navigation, text preview, editor with Save/Reset backed by `files.list`/`files.read`/`files.write`), **Automations** (add one-shot/recurring `schedule` entries, Run now, Remove; state refreshes automatically), Terminal (`shell.exec` with command history), and Events.
 - **Command palette** — `Ctrl/Cmd+K` to jump to any page/session or run actions (new chat, focus composer, refresh, toggle side panel).
@@ -282,7 +283,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --no-fail-fast
 ```
 
-End-to-end workspace checker (starts a mock AI provider + real `wor-server` and asserts 36 steps, including model catalog/overrides, plan review, automations, and the files backend):
+End-to-end workspace checker (starts a mock AI provider + real `wor-server` and asserts 46 steps, including model catalog/overrides, plan review, permission presets, automations, and the files backend):
 
 ```sh
 cargo build -p wor-web --bin wor-server
@@ -294,7 +295,7 @@ Headless desktop checker (never opens a window; also drives the real workspace U
 ```sh
 cargo build -p wor-desktop
 node scripts/verify-desktop.mjs
-# ALL 13 DESKTOP HEADLESS CHECKS PASSED (no window opened)
+# ALL 16 DESKTOP HEADLESS CHECKS PASSED (no window opened)
 ```
 
 See `docs/FEATURES.md` for the reference-app reverse-engineering notes and feature checklist.

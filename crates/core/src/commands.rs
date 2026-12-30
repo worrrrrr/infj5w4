@@ -1,7 +1,7 @@
 //! Built-in WOR commands. Every interface executes these through the same
 //! `CommandRunner` implementation on the core.
 
-use crate::{Core, Schedule, lock_mutex, lock_rw, schedules};
+use crate::{Core, Schedule, lock_mutex, lock_rw, permissions, schedules};
 use serde::Serialize;
 use serde_json::{Value, json};
 use wor_command::{
@@ -78,6 +78,11 @@ fn builtin_specs() -> Vec<CommandSpec> {
             "schedule",
             "schedule <add|list|remove|run> ...",
             "Manage automations: run a command later (in_secs) or on an interval (every_secs)",
+        ),
+        CommandSpec::new(
+            "permission",
+            "permission <list|show|set|reset> ...",
+            "Inspect or change the per-session permission preset (read_only, workspace_write, full_access)",
         ),
         CommandSpec::new("whoami", "whoami", "Show the current principal"),
     ]
@@ -179,6 +184,20 @@ fn format_ts(ms: i64) -> String {
 
 impl CommandRunner for Core {
     fn run_command(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        // Session permission presets gate tool execution (`run` / `submit`).
+        if matches!(command.name.as_str(), "run" | "submit")
+            && let Some(raw) = command.arg(0)
+            && let Ok(capability) = Capability::new(raw)
+        {
+            let session = command
+                .flag("session")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default");
+            if let Err(reason) = self.check_permission_preset(session, capability.as_str()) {
+                return CommandResponse::err(format!("permission denied: {reason}"));
+            }
+        }
         match command.name.as_str() {
             "help" => self.cmd_help(command),
             "version" => CommandResponse::ok_data(
@@ -198,6 +217,7 @@ impl CommandRunner for Core {
             "token" => self.cmd_token(ctx, command),
             "memory" => self.cmd_memory(ctx, command),
             "schedule" => self.cmd_schedules(ctx, command),
+            "permission" => self.cmd_permission(ctx, command),
             "whoami" => self.cmd_whoami(ctx),
             other => {
                 let extensions = lock_rw(&self.inner.extensions).clone();
@@ -1131,6 +1151,136 @@ impl Core {
             }
             other => CommandResponse::err(format!(
                 "unknown schedule action '{other}'. usage: schedule <add|list|remove|run> ..."
+            )),
+        }
+    }
+
+    fn cmd_permission(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        let sub = command.arg(0).unwrap_or("show");
+        let session_of = |command: &Command| -> String {
+            command
+                .flag("session")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default")
+                .to_string()
+        };
+        match sub {
+            "list" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let overrides = self.session_permissions();
+                let mut text =
+                    format!("default permission preset: {}", permissions::DEFAULT_PRESET);
+                for (name, label, description) in permissions::PRESETS {
+                    text.push_str(&format!("\n{:<16} {:<16} {}", name, label, description));
+                }
+                if !overrides.is_empty() {
+                    text.push_str("\nsession overrides:");
+                    let mut sessions: Vec<(&String, &String)> = overrides.iter().collect();
+                    sessions.sort_by(|a, b| a.0.cmp(b.0));
+                    for (session, preset) in sessions {
+                        text.push_str(&format!("\n  {session} -> {preset}"));
+                    }
+                }
+                CommandResponse::ok_data(
+                    text,
+                    json!({
+                        "default_preset": permissions::DEFAULT_PRESET,
+                        "presets": permissions::describe_presets(),
+                        "sessions": overrides,
+                    }),
+                )
+            }
+            "show" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let session = session_of(command);
+                let preset = self.session_permission(&session);
+                let is_default = !self.session_permissions().contains_key(&session);
+                CommandResponse::ok_data(
+                    format!("session '{session}' permission preset: {preset}"),
+                    json!({
+                        "session": session,
+                        "preset": preset,
+                        "is_default": is_default,
+                        "default_preset": permissions::DEFAULT_PRESET,
+                    }),
+                )
+            }
+            "set" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(raw) = command.arg(1) else {
+                    return missing_arg(
+                        "permission set <read_only|workspace_write|full_access> [--session=name] [--confirm]",
+                    );
+                };
+                let Some(preset) = permissions::canonical(raw) else {
+                    return CommandResponse::err(format!(
+                        "unknown permission preset '{raw}': expected read_only, workspace_write or full_access"
+                    ));
+                };
+                if preset == permissions::FULL_ACCESS_PRESET && !command.flag_bool("confirm") {
+                    return CommandResponse::err(
+                        "full_access requires explicit risk acknowledgement: re-run with --confirm (Full access can run external/process/remote capabilities)",
+                    );
+                }
+                let session = session_of(command);
+                match self.set_session_permission(&session, preset) {
+                    Ok(canonical) => {
+                        self.publish_event(
+                            wor_event::EventKind::PermissionUpdated,
+                            json!({
+                                "session": session,
+                                "preset": canonical,
+                                "default_preset": permissions::DEFAULT_PRESET,
+                            }),
+                        );
+                        CommandResponse::ok_data(
+                            format!("session '{session}' permission preset set to {canonical}"),
+                            json!({
+                                "session": session,
+                                "preset": canonical,
+                                "default_preset": permissions::DEFAULT_PRESET,
+                            }),
+                        )
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "reset" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let session = session_of(command);
+                let removed = self.reset_session_permission(&session);
+                let preset = self.session_permission(&session);
+                self.publish_event(
+                    wor_event::EventKind::PermissionUpdated,
+                    json!({
+                        "session": session,
+                        "preset": preset,
+                        "reset": true,
+                    }),
+                );
+                CommandResponse::ok_data(
+                    format!(
+                        "session '{session}' permission preset {} (now {preset})",
+                        if removed {
+                            "reset to default"
+                        } else {
+                            "already default"
+                        }
+                    ),
+                    json!({"session": session, "removed": removed, "preset": preset}),
+                )
+            }
+            other => CommandResponse::err(format!(
+                "unknown permission action '{other}'. usage: permission <list|show|set|reset> ..."
             )),
         }
     }

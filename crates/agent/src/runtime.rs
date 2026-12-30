@@ -404,6 +404,17 @@ impl AgentRuntime {
         let goal = plan.goal.clone();
         let mut results = Vec::with_capacity(plan.steps.len());
         for step in &plan.steps {
+            if let Err(reason) = core.check_permission_preset(session, &step.capability) {
+                results.push(StepResult {
+                    step: step.clone(),
+                    task_id: None,
+                    status: None,
+                    output: None,
+                    error: Some(format!("permission denied: {reason}")),
+                    ok: false,
+                });
+                continue;
+            }
             let capability = match Capability::new(&step.capability) {
                 Ok(capability) => capability,
                 Err(err) => {

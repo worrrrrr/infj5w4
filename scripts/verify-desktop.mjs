@@ -318,6 +318,71 @@ async function runUiTests(desktopUrl) {
     );
     check('headless UI: Plan mode review card approves and executes (succeeded: 4)', planApproved === true);
 
+    // 2b. Permission presets: Full access needs confirmation; Read Only blocks tools.
+    await evaluate(`(() => {
+      const el = document.querySelector('select[aria-label="Permission"]');
+      if (!el) return false;
+      const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+      set.call(el, 'full_access');
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`);
+    await waitFor(`Boolean(document.querySelector('.permission-confirm'))`, 'full access confirmation');
+    const permState = await evaluate(
+      `({ value: document.querySelector('select[aria-label="Permission"]')?.value, text: document.querySelector('.permission-confirm')?.innerText || '' })`
+    );
+    await clickByText('.permission-confirm', 'button', 'ยกเลิก');
+    await waitFor(`!document.querySelector('.permission-confirm')`, 'full access confirmation dismissal');
+    check(
+      'headless UI: Full access requires risk confirmation before enabling',
+      permState.value === 'workspace_write' && /Full access/.test(permState.text),
+      `select stays '${permState.value}' until confirmed`
+    );
+
+    await setSelect('select[aria-label="Permission"]', 'read_only');
+    await waitFor(
+      `document.querySelector('select[aria-label="Permission"]')?.value === 'read_only'`,
+      'permission switch to read_only'
+    );
+    await clickByText('.context-panel', '[role="tab"]', 'Terminal');
+    await waitFor(`Boolean(document.querySelector('[aria-label="Terminal command"]'))`, 'Terminal tab');
+    await fill('[aria-label="Terminal command"]', 'echo blocked-by-permission');
+    await sleep(150);
+    await clickByText('.terminal-form', 'button', 'Run');
+    let blocked = false;
+    try {
+      blocked = await waitFor(
+        `document.querySelector('.terminal-output')?.innerText.includes('blocked by read_only permission preset')`,
+        'read-only terminal block',
+        8000
+      );
+    } catch (err) {
+      const debug = await evaluate(`({
+        permission: document.querySelector('select[aria-label="Permission"]')?.value,
+        head: document.querySelector('.composer-head')?.innerText,
+        terminal: document.querySelector('.terminal-output')?.innerText,
+        input: document.querySelector('[aria-label="Terminal command"]')?.value,
+        runDisabled: Array.from(document.querySelectorAll('.terminal-form button')).map((b) => b.disabled),
+        chatError: document.querySelector('.banner-error')?.innerText
+      })`);
+      throw new Error(`${err.message} debug=${JSON.stringify(debug)}`);
+    }
+    check('headless UI: Read Only blocks Terminal shell.exec with a clear error', blocked === true);
+
+    await setSelect('select[aria-label="Permission"]', 'workspace_write');
+    await waitFor(
+      `document.querySelector('select[aria-label="Permission"]')?.value === 'workspace_write'`,
+      'permission switch back to workspace_write'
+    );
+    await fill('[aria-label="Terminal command"]', 'echo allowed-permission');
+    await sleep(150);
+    await clickByText('.terminal-form', 'button', 'Run');
+    const allowed = await waitFor(
+      `document.querySelector('.terminal-output')?.innerText.includes('allowed-permission')`,
+      'workspace_write terminal allowed'
+    );
+    check('headless UI: Workspace Write allows Terminal shell.exec again', allowed === true);
+
     // 3. Automations tab: add a 1s recurring schedule, wait for ticker output, remove it.
     await clickByText('.context-panel', '[role="tab"]', 'Automations');
     await waitFor(`Boolean(document.querySelector('[aria-label="Automation name"]'))`, 'Automations tab');

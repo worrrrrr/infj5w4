@@ -238,6 +238,78 @@ async function main() {
       afterReject.output
     );
 
+    // Session permission presets: Read Only / Workspace Write / Full access.
+    const permDefault = await command('permission show --session=verify-perm');
+    check(
+      'permission show defaults to workspace_write',
+      permDefault.ok && permDefault.data?.preset === 'workspace_write' && permDefault.data?.is_default === true,
+      permDefault.output
+    );
+    const permList = await command('permission list');
+    check(
+      'permission list exposes the three presets',
+      permList.ok && permList.data?.presets?.length === 3,
+      JSON.stringify(permList.data?.presets?.map((preset) => preset.name))
+    );
+    const permRead = await command('permission set read-only --session=verify-perm');
+    check(
+      'permission set accepts aliases and stores read_only',
+      permRead.ok && permRead.data?.preset === 'read_only',
+      permRead.output
+    );
+    const permShellBlocked = await command(
+      'run shell.exec command="echo nope" --session=verify-perm'
+    );
+    check(
+      'read_only blocks shell.exec tool execution',
+      !permShellBlocked.ok && /blocked by read_only permission preset/.test(permShellBlocked.output),
+      permShellBlocked.output
+    );
+    const permWriteBlocked = await command(
+      'run files.write {"path":"nope.txt","content":"x"} --session=verify-perm'
+    );
+    check(
+      'read_only blocks files.write tool execution',
+      !permWriteBlocked.ok && /blocked by read_only permission preset/.test(permWriteBlocked.output),
+      permWriteBlocked.output
+    );
+    const permMathAllowed = await command(
+      'run math.evaluate expression=2+2 --session=verify-perm'
+    );
+    check(
+      'read_only still allows math.evaluate',
+      permMathAllowed.ok && permMathAllowed.output === '4',
+      permMathAllowed.output
+    );
+    const permNoConfirm = await command('permission set full_access --session=verify-perm');
+    check(
+      'full_access requires explicit --confirm acknowledgement',
+      !permNoConfirm.ok && /--confirm/.test(permNoConfirm.output),
+      permNoConfirm.output
+    );
+    const permConfirmed = await command(
+      'permission set full_access --session=verify-perm --confirm'
+    );
+    check(
+      'full_access succeeds with --confirm',
+      permConfirmed.ok && permConfirmed.data?.preset === 'full_access',
+      permConfirmed.output
+    );
+    const permReset = await command('permission reset --session=verify-perm');
+    check(
+      'permission reset restores workspace_write',
+      permReset.ok && permReset.data?.removed === true && permReset.data?.preset === 'workspace_write',
+      permReset.output
+    );
+    const permShellAllowed = await command(
+      'run shell.exec command="echo permission-ok" --session=verify-perm'
+    );
+    check(
+      'workspace_write allows embedded shell.exec',
+      permShellAllowed.ok && JSON.stringify(permShellAllowed.data?.output).includes('permission-ok'),
+      permShellAllowed.output.slice(0, 80)
+    );
+
     // Automations / schedules: persisted commands triggered by the core ticker.
     const schedulesEmpty = await command('schedule list');
     check(

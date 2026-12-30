@@ -796,10 +796,19 @@ fn remote_backend_executes_over_rpc_and_isolates_failures() {
     assert_eq!(first.output.as_ref().unwrap()["via"], "rpc");
 
     // The same backend can be driven through the shared command language.
-    let line = core.execute_line(
-        &CommandContext::local(),
-        r#"run echo.remote {"msg":"from command"}"#,
+    // External capabilities require the session to be switched to full_access
+    // (workspace_write blocks them by default).
+    let ctx = CommandContext::local();
+    let blocked = core.execute_line(&ctx, r#"run echo.remote {"msg":"blocked"}"#);
+    assert!(!blocked.ok);
+    assert!(
+        blocked.output.contains("blocked by workspace_write"),
+        "{}",
+        blocked.output
     );
+    let ack = core.execute_line(&ctx, "permission set full_access --confirm");
+    assert!(ack.ok, "{}", ack.output);
+    let line = core.execute_line(&ctx, r#"run echo.remote {"msg":"from command"}"#);
     assert!(line.ok, "{}", line.output);
     assert!(line.output.contains("from command"), "{}", line.output);
 
@@ -1058,10 +1067,13 @@ fn process_backend_runs_worker_crashes_and_respawns() {
     assert_eq!(info.stats.tasks_failed, 2);
     assert!(info.stats.last_used_ms.is_some());
 
+    // External capabilities need full_access for command-language runs.
+    let ctx = CommandContext::local();
+    let ack = core.execute_line(&ctx, "permission set full_access --confirm");
+    assert!(ack.ok, "{}", ack.output);
     core.shutdown().unwrap();
 
     // Shutdown stopped routing; the core reports the stopped state.
-    let ctx = CommandContext::local();
     let after = core.execute_line(&ctx, "run fixture.echo msg=late");
     assert!(!after.ok);
     assert!(after.output.contains("shutting down"), "{}", after.output);
