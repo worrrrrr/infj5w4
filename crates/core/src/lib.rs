@@ -18,6 +18,7 @@ pub mod feedback;
 pub mod permissions;
 mod schedules;
 mod tasks;
+pub mod worktrees;
 
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -49,6 +50,7 @@ pub use external::{ProcessBackend, RemoteBackend};
 pub use feedback::FeedbackRecord;
 pub use schedules::Schedule;
 pub use tasks::TaskOutcome;
+pub use worktrees::WorktreeRecord;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -153,6 +155,7 @@ pub(crate) struct CoreInner {
     pub(crate) approval_modes: Mutex<HashMap<String, String>>,
     pub(crate) approvals: Mutex<Vec<approvals::ToolApproval>>,
     pub(crate) feedback: Mutex<HashMap<String, feedback::FeedbackRecord>>,
+    pub(crate) worktrees: Mutex<Vec<worktrees::WorktreeRecord>>,
 }
 
 impl CoreInner {
@@ -484,6 +487,12 @@ impl Core {
             .flatten()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
+        let worktree_records: Vec<worktrees::WorktreeRecord> = storage
+            .get_kv("worktrees")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
 
         let inner = Arc::new(CoreInner {
             config: RwLock::new(config.clone()),
@@ -507,6 +516,7 @@ impl Core {
             approval_modes: Mutex::new(approval_modes),
             approvals: Mutex::new(approval_list),
             feedback: Mutex::new(feedback_map),
+            worktrees: Mutex::new(worktree_records),
         });
         let core = Self { inner };
 
@@ -929,6 +939,112 @@ impl Core {
     /// Persist a string state value in the core key/value store.
     pub fn set_state(&self, key: &str, value: &str) {
         let _ = self.inner.storage.put_kv(key, value);
+    }
+
+    fn persist_worktrees(&self, list: &[worktrees::WorktreeRecord]) {
+        if let Ok(raw) = serde_json::to_string(list) {
+            let _ = self.inner.storage.put_kv("worktrees", &raw);
+        }
+    }
+
+    /// Managed worktree records in creation order.
+    pub fn worktree_records(&self) -> Vec<worktrees::WorktreeRecord> {
+        lock_mutex(&self.inner.worktrees).clone()
+    }
+
+    /// Paths reported by `git worktree list` for `repo` (default: cwd).
+    pub fn git_worktrees(&self, repo: Option<&str>) -> Result<Vec<String>, String> {
+        let root = worktrees::repo_root(repo)?;
+        worktrees::git_worktree_paths(&root)
+    }
+
+    /// Create a git worktree for `session` under `<data_dir>/worktrees/<name>`.
+    pub fn create_worktree(
+        &self,
+        name: &str,
+        session: &str,
+        branch: Option<&str>,
+        base: Option<&str>,
+        repo: Option<&str>,
+    ) -> Result<worktrees::WorktreeRecord, String> {
+        let name = name.trim();
+        worktrees::validate_name(name)?;
+        let branch = branch
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("wor/{name}"));
+        let base = base
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("HEAD");
+        {
+            let guard = lock_mutex(&self.inner.worktrees);
+            if guard.iter().any(|item| item.name == name) {
+                return Err(format!("worktree '{name}' already exists"));
+            }
+        }
+        let data_dir = worktrees::clean_path(
+            fs::canonicalize(&self.inner.data_dir)
+                .map_err(|err| format!("cannot resolve data directory: {err}"))?,
+        );
+        let target = data_dir.join("worktrees").join(name);
+        worktrees::add(repo, &target, &branch, base)?;
+        let record = worktrees::WorktreeRecord {
+            name: name.to_string(),
+            branch,
+            path: target.display().to_string(),
+            session: session.to_string(),
+            created_at_ms: now_ms(),
+        };
+        {
+            let mut guard = lock_mutex(&self.inner.worktrees);
+            guard.push(record.clone());
+            self.persist_worktrees(&guard);
+        }
+        self.publish_event(
+            EventKind::WorktreeCreated,
+            json!({
+                "name": record.name,
+                "branch": record.branch,
+                "path": record.path,
+                "session": record.session,
+            }),
+        );
+        Ok(record)
+    }
+
+    /// Remove a managed worktree (and delete its branch when possible).
+    pub fn remove_worktree(
+        &self,
+        name: &str,
+        repo: Option<&str>,
+        force: bool,
+    ) -> Result<worktrees::WorktreeRecord, String> {
+        let name = name.trim();
+        let Some(record) = lock_mutex(&self.inner.worktrees)
+            .iter()
+            .find(|item| item.name == name)
+            .cloned()
+        else {
+            return Err(format!("worktree '{name}' not found"));
+        };
+        worktrees::remove(repo, &PathBuf::from(&record.path), &record.branch, force)?;
+        {
+            let mut guard = lock_mutex(&self.inner.worktrees);
+            guard.retain(|item| item.name != name);
+            self.persist_worktrees(&guard);
+        }
+        self.publish_event(
+            EventKind::WorktreeRemoved,
+            json!({
+                "name": record.name,
+                "branch": record.branch,
+                "path": record.path,
+                "session": record.session,
+            }),
+        );
+        Ok(record)
     }
 
     /// All message feedback records sorted by session and message index.

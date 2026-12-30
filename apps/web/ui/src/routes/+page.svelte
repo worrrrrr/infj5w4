@@ -61,6 +61,7 @@
 	import SessionsPanel from '#lib/components/SessionsPanel.svelte';
 	import SubagentsPanel from '#lib/components/SubagentsPanel.svelte';
 	import TerminalPanel from '#lib/components/TerminalPanel.svelte';
+	import WorktreesPanel from '#lib/components/WorktreesPanel.svelte';
 	import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/svelte/tabs';
 
 	let tab = $state<TabId>('workspace');
@@ -1267,6 +1268,7 @@
 						<TabsTab value="automations">Automations</TabsTab>
 						<TabsTab value="approvals">Approvals</TabsTab>
 						<TabsTab value="subagents">Subagents</TabsTab>
+						<TabsTab value="worktrees">Worktrees</TabsTab>
 						<TabsTab value="terminal">Terminal</TabsTab>
 						<TabsTab value="events">Events</TabsTab>
 					</TabsList>
@@ -1319,6 +1321,10 @@
 
 					<TabsPanel value="subagents">
 						<SubagentsPanel session={chatSession} onrefresh={() => refreshAll(true)} />
+					</TabsPanel>
+
+					<TabsPanel value="worktrees">
+						<WorktreesPanel session={chatSession} onrefresh={() => refreshAll(true)} />
 					</TabsPanel>
 
 					<TabsPanel value="terminal">

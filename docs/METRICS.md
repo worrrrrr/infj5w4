@@ -10,7 +10,7 @@ Source: `docs/FEATURES.md`, which lists features observed in the reference apps 
 
 - Score = `(Done + 0.5 × Partial) / Total tracked rows × 100`
 - A row is only `Done` when it has an implementation pointer **and** a verification entry (Rust test, checker step, or headless UI check).
-- Baseline (2026-12-30): **97.7%** = 21 Done / 1 Partial / 0 Not yet (`#17` is Partial: Subagents and agent teams done; worktrees and plugin/skills manager still open).
+- Baseline (2026-12-30): **97.7%** = 21 Done / 1 Partial / 0 Not yet (`#17` is Partial: Subagents, agent teams and worktrees done; plugin/skills manager still open).
 - Limitation: the denominator is our *tracked* inventory, not every one of DeepSeek's ~75 UI packages or OpenCode's full surface. New reference features must be added to the table before claiming coverage. This metric says "closes the tracked gap", not "identical to the reference app".
 
 ## 2. Verification depth (does it actually work)
@@ -19,9 +19,9 @@ Source: headless checkers that start real processes and drive real UI, no manual
 
 | Check | What it proves | Baseline |
 |---|---|---|
-| `cargo test --workspace` | Rust unit/integration tests against the real core/backends | 167 passed / 0 failed |
-| `node scripts/verify-workspace.mjs` | real `wor-server` + mock OpenAI provider: HTTP/API, commands, backends, persistence, subagents/teams, permissions, approvals, schedules, browser/files, feedback, usage | 78 checks |
-| `node scripts/verify-desktop.mjs` | `wor-desktop --check*` + windowless `--serve-workspace` driven by headless Edge/Chrome CDP (chat, plan review, usage/feedback/read-aloud, permissions, approvals, subagents/teams, automations, files, docs, browser, reading) | 25 checks |
+| `cargo test --workspace` | Rust unit/integration tests against the real core/backends | 168 passed / 0 failed |
+| `node scripts/verify-workspace.mjs` | real `wor-server` + mock OpenAI provider: HTTP/API, commands, backends, persistence, subagents/teams/worktrees, permissions, approvals, schedules, browser/files, feedback, usage | 84 checks |
+| `node scripts/verify-desktop.mjs` | `wor-desktop --check*` + windowless `--serve-workspace` driven by headless Edge/Chrome CDP (chat, plan review, usage/feedback/read-aloud, permissions, approvals, subagents/teams, worktrees, automations, files, docs, browser, reading) | 27 checks |
 | Manual live-provider runs (Groq `openai/gpt-oss-120b`) | real model request/response, reasoning effort, attachments | done ad hoc (not in CI) |
 
 Rules:

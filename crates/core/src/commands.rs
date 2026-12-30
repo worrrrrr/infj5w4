@@ -94,6 +94,11 @@ fn builtin_specs() -> Vec<CommandSpec> {
             "feedback <set|list|clear> ...",
             "Record, list or clear thumbs up/down feedback for assistant messages",
         ),
+        CommandSpec::new(
+            "worktree",
+            "worktree <list|create|remove> ...",
+            "Manage git worktrees per session (create under data_dir/worktrees, list, remove)",
+        ),
         CommandSpec::new("whoami", "whoami", "Show the current principal"),
     ]
 }
@@ -253,6 +258,7 @@ impl CommandRunner for Core {
             "permission" => self.cmd_permission(ctx, command),
             "approvals" => self.cmd_approvals(ctx, command),
             "feedback" => self.cmd_feedback(ctx, command),
+            "worktree" => self.cmd_worktree(ctx, command),
             "whoami" => self.cmd_whoami(ctx),
             other => {
                 let extensions = lock_rw(&self.inner.extensions).clone();
@@ -1587,6 +1593,106 @@ impl Core {
             }
             other => CommandResponse::err(format!(
                 "unknown feedback action '{other}'. usage: feedback <set|list|clear> ..."
+            )),
+        }
+    }
+
+    fn cmd_worktree(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        let sub = command.arg(0).unwrap_or("list");
+        let repo = command.flag("repo");
+        match sub {
+            "list" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let records = self.worktree_records();
+                let git_paths = match self.git_worktrees(repo) {
+                    Ok(paths) => Some(paths),
+                    Err(err) => {
+                        if repo.is_some() {
+                            return CommandResponse::err(format!("error: {err}"));
+                        }
+                        None
+                    }
+                };
+                let mut text = if records.is_empty() {
+                    "no managed worktrees".to_string()
+                } else {
+                    let mut text = format!(
+                        "{:<18} {:<20} {:<16} {}",
+                        "NAME", "BRANCH", "SESSION", "PATH"
+                    );
+                    for item in &records {
+                        text.push_str(&format!(
+                            "\n{:<18} {:<20} {:<16} {}",
+                            item.name, item.branch, item.session, item.path
+                        ));
+                    }
+                    text
+                };
+                if let Some(paths) = &git_paths {
+                    text.push_str("\ngit worktrees:");
+                    for path in paths {
+                        text.push_str(&format!("\n  {path}"));
+                    }
+                }
+                CommandResponse::ok_data(
+                    text,
+                    json!({
+                        "records": records,
+                        "git_worktrees": git_paths,
+                    }),
+                )
+            }
+            "create" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg(
+                        "worktree create <name> [--session=name] [--branch=branch] [--base=ref] [--repo=path]",
+                    );
+                };
+                let session = command
+                    .flag("session")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("default");
+                match self.create_worktree(
+                    name,
+                    session,
+                    command.flag("branch"),
+                    command.flag("base"),
+                    repo,
+                ) {
+                    Ok(record) => CommandResponse::ok_data(
+                        format!(
+                            "created worktree '{}' on branch '{}' at {} (session {})",
+                            record.name, record.branch, record.path, record.session
+                        ),
+                        to_value(&record),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "remove" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg("worktree remove <name> [--repo=path]");
+                };
+                let force = command.flag_bool("force");
+                match self.remove_worktree(name, repo, force) {
+                    Ok(record) => CommandResponse::ok_data(
+                        format!("removed worktree '{}' ({})", record.name, record.path),
+                        to_value(&record),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            other => CommandResponse::err(format!(
+                "unknown worktree action '{other}'. usage: worktree <list|create|remove> ..."
             )),
         }
     }

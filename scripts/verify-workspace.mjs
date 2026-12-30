@@ -406,6 +406,55 @@ async function main() {
       apprAuto.output
     );
 
+    // Git worktrees: per-session isolated checkouts managed in the data dir.
+    const wtName = `verify-wt-${Date.now().toString(36).slice(-5)}`;
+    const wtCreate = await command(`worktree create ${wtName} --session=verify-wt`);
+    const wtPath = wtCreate.data?.path;
+    check(
+      'worktree create adds a git worktree on a new branch',
+      wtCreate.ok &&
+        wtCreate.data?.name === wtName &&
+        wtCreate.data?.branch === `wor/${wtName}` &&
+        wtCreate.data?.session === 'verify-wt' &&
+        typeof wtPath === 'string' &&
+        existsSync(wtPath),
+      `${wtCreate.data?.branch} ${wtPath}`
+    );
+    const wtList = await command('worktree list');
+    check(
+      'worktree list reports managed records and git worktree paths',
+      wtList.ok &&
+        wtList.data?.records?.some((item) => item.name === wtName) &&
+        wtList.data?.git_worktrees?.some((entry) => String(entry).replace(/\\/g, '/').includes(wtName)),
+      `records=${wtList.data?.records?.length} git=${wtList.data?.git_worktrees?.length}`
+    );
+    const wtDuplicate = await command(`worktree create ${wtName} --session=verify-wt`);
+    check(
+      'worktree create rejects duplicate names',
+      !wtDuplicate.ok && /already exists/.test(wtDuplicate.output),
+      wtDuplicate.output
+    );
+    const wtInvalid = await command('worktree create ../bad --session=verify-wt');
+    check(
+      'worktree create rejects invalid names',
+      !wtInvalid.ok && /invalid worktree name/.test(wtInvalid.output),
+      wtInvalid.output
+    );
+    const wtRemove = await command(`worktree remove ${wtName}`);
+    check(
+      'worktree remove deletes the checkout and record',
+      wtRemove.ok && wtRemove.data?.name === wtName && !existsSync(wtPath),
+      wtRemove.output
+    );
+    const wtFinal = await command('worktree list');
+    check(
+      'worktree list no longer includes the removed worktree',
+      wtFinal.ok &&
+        !wtFinal.data?.records?.some((item) => item.name === wtName) &&
+        !wtFinal.data?.git_worktrees?.some((entry) => String(entry).replace(/\\/g, '/').includes(wtName)),
+      `records=${wtFinal.data?.records?.length}`
+    );
+
     // Automations / schedules: persisted commands triggered by the core ticker.
     const schedulesEmpty = await command('schedule list');
     check(

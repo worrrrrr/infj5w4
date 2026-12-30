@@ -602,6 +602,45 @@ async function runUiTests(desktopUrl) {
       String(teamInfo || '').split('\n')[0]
     );
 
+    // 2f. Worktrees tab: create a git worktree for the session, then remove it.
+    const uiWorktree = `ui-wt-${Date.now().toString(36).slice(-4)}`;
+    await clickByText('.context-panel', '[role="tab"]', 'Worktrees');
+    await waitFor(`Boolean(document.querySelector('[aria-label="Worktree name"]'))`, 'Worktrees tab');
+    await fill('[aria-label="Worktree name"]', uiWorktree);
+    await sleep(120);
+    await click('[aria-label="Create worktree"]');
+    const worktreeCreated = await waitFor(
+      `(() => {
+        const item = Array.from(document.querySelectorAll('.worktree-item')).find((node) =>
+          node.innerText.includes(${JSON.stringify(uiWorktree)})
+        );
+        if (!item) return false;
+        const text = item.innerText;
+        return text.includes('wor/${uiWorktree}') ? text.slice(0, 160) : false;
+      })()`,
+      'worktree created in UI',
+      15000
+    );
+    check(
+      'headless UI: Worktrees tab creates a git worktree on branch wor/<name>',
+      typeof worktreeCreated === 'string' && worktreeCreated.includes(`wor/${uiWorktree}`),
+      String(worktreeCreated || '').split('\n')[0]
+    );
+    await evaluate(`(() => {
+      const item = Array.from(document.querySelectorAll('.worktree-item')).find((node) =>
+        node.innerText.includes(${JSON.stringify(uiWorktree)})
+      );
+      const button = item && item.querySelector('button.panel-btn.danger');
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`);
+    const worktreeRemoved = await waitFor(
+      `!Array.from(document.querySelectorAll('.worktree-item')).some((node) => node.innerText.includes(${JSON.stringify(uiWorktree)}))`,
+      'worktree removed in UI'
+    );
+    check('headless UI: Worktrees tab removes the worktree', worktreeRemoved === true);
+
     // 3. Automations tab: add a 1s recurring schedule, wait for ticker output, remove it.
     await clickByText('.context-panel', '[role="tab"]', 'Automations');
     await waitFor(`Boolean(document.querySelector('[aria-label="Automation name"]'))`, 'Automations tab');

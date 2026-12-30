@@ -176,6 +176,14 @@ export type TeamRecord = {
 	finished_at_ms: number;
 };
 
+export type WorktreeRecord = {
+	name: string;
+	branch: string;
+	path: string;
+	session: string;
+	created_at_ms: number;
+};
+
 export type ScheduleItem = {
 	name: string;
 	command: string;

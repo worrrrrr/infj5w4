@@ -1552,3 +1552,136 @@ fn message_feedback_is_persisted_and_validated() {
     assert_eq!(persisted.data[0]["note"], "keep");
     reopened.shutdown().unwrap();
 }
+
+fn init_git_repo(dir: &Path) {
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .expect("git is available");
+        assert!(status.success(), "git {args:?} failed");
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "wor@example.test"]);
+    git(&["config", "user.name", "WOR Test"]);
+    std::fs::write(dir.join("README.md"), "hello worktree\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "init"]);
+}
+
+#[test]
+fn worktrees_create_list_remove_in_a_git_repository() {
+    let repo = tempfile::tempdir().unwrap();
+    init_git_repo(repo.path());
+    let data = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(data.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+    let repo_arg = format!(
+        "--repo={}",
+        repo.path().display().to_string().replace('\\', "/")
+    );
+
+    let invalid = core.execute_line(&ctx, &format!("worktree create ../evil {repo_arg}"));
+    assert!(!invalid.ok);
+    assert!(
+        invalid.output.contains("invalid worktree name"),
+        "{}",
+        invalid.output
+    );
+
+    let create = core.execute_line(
+        &ctx,
+        &format!("worktree create wt-one --session=wt-session {repo_arg}"),
+    );
+    assert!(create.ok, "{}", create.output);
+    assert_eq!(create.data["name"], "wt-one");
+    assert_eq!(create.data["branch"], "wor/wt-one");
+    assert_eq!(create.data["session"], "wt-session");
+    let path = std::path::PathBuf::from(create.data["path"].as_str().unwrap());
+    assert!(path.is_dir(), "worktree dir missing: {}", path.display());
+    assert!(path.join("README.md").is_file());
+    assert!(
+        std::fs::read_to_string(path.join("README.md"))
+            .unwrap()
+            .contains("hello worktree")
+    );
+
+    let list = core.execute_line(&ctx, &format!("worktree list {repo_arg}"));
+    assert!(list.ok, "{}", list.output);
+    assert_eq!(list.data["records"].as_array().unwrap().len(), 1);
+    let git_paths = list.data["git_worktrees"].as_array().unwrap();
+    assert!(git_paths.len() >= 2, "{git_paths:?}");
+    assert!(
+        git_paths.iter().any(|entry| {
+            entry
+                .as_str()
+                .unwrap()
+                .replace('\\', "/")
+                .contains("wt-one")
+        }),
+        "{git_paths:?}"
+    );
+
+    let duplicate = core.execute_line(
+        &ctx,
+        &format!("worktree create wt-one --session=wt-session {repo_arg}"),
+    );
+    assert!(!duplicate.ok);
+    assert!(
+        duplicate.output.contains("already exists"),
+        "{}",
+        duplicate.output
+    );
+
+    let not_repo = tempfile::tempdir().unwrap();
+    let bad_repo = core.execute_line(
+        &ctx,
+        &format!(
+            "worktree create wt-two --repo={}",
+            not_repo.path().display().to_string().replace('\\', "/")
+        ),
+    );
+    assert!(!bad_repo.ok);
+    assert!(
+        bad_repo.output.contains("not a git repository"),
+        "{}",
+        bad_repo.output
+    );
+
+    let removed = core.execute_line(&ctx, &format!("worktree remove wt-one {repo_arg}"));
+    assert!(removed.ok, "{}", removed.output);
+    assert_eq!(removed.data["name"], "wt-one");
+    assert!(!path.exists(), "worktree path should be removed");
+    assert!(core.worktree_records().is_empty());
+    let after = core.execute_line(&ctx, &format!("worktree list {repo_arg}"));
+    assert!(after.ok);
+    assert_eq!(after.data["records"].as_array().unwrap().len(), 0);
+    assert!(
+        !after.data["git_worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry
+                .as_str()
+                .unwrap()
+                .replace('\\', "/")
+                .contains("wt-one"))
+    );
+    let missing = core.execute_line(&ctx, &format!("worktree remove wt-one {repo_arg}"));
+    assert!(!missing.ok);
+    assert!(missing.output.contains("not found"), "{}", missing.output);
+    let events = core.execute_line(&ctx, "events --limit=30");
+    assert!(
+        events.output.contains("worktree_created"),
+        "{}",
+        events.output
+    );
+    assert!(
+        events.output.contains("worktree_removed"),
+        "{}",
+        events.output
+    );
+    core.shutdown().unwrap();
+}
