@@ -336,8 +336,12 @@ pub fn compute(
             find_solar_term(solar_year - 1, 285.0)
         };
         let days_diff = (boundary - moment.julian_day).abs();
-        let start_age_years = days_diff / 3.0;
-        let start_age_months = ((days_diff / 3.0 % 1.0) * 12.0).round() as u32;
+        let mut start_age_years = days_diff / 3.0;
+        let mut start_age_months = ((days_diff / 3.0 % 1.0) * 12.0).round() as u32;
+        if start_age_months >= 12 {
+            start_age_years += 1.0;
+            start_age_months = 0;
+        }
         let month_cycle = sexagenary_index(month_stem, month_branch);
         let step: isize = if forward { 1 } else { -1 };
         let mut periods = Vec::new();

@@ -126,7 +126,7 @@
 			lastUpdated = Date.now();
 			if (!silent) error = null;
 		} catch (err) {
-			reportError(err);
+			if (!silent) reportError(err);
 		} finally {
 			loading = false;
 		}
