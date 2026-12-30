@@ -289,7 +289,7 @@ impl AgentCommands {
                     .collect();
                 if goals.is_empty() {
                     return CommandResponse::err(
-                        "missing goals. usage: team spawn <goal> ;; <goal> [--session=parent]",
+                        "missing goals. usage: team spawn <goal> ;; <goal> [--session=parent] [--parallel] [--review] [--scratchpad=notes]",
                     );
                 }
                 let parent = command
@@ -297,7 +297,15 @@ impl AgentCommands {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or(DEFAULT_SESSION);
-                match self.runtime.run_team(&goals, parent) {
+                let options = crate::runtime::TeamOptions {
+                    parallel: command.has_flag("parallel"),
+                    review: command.has_flag("review"),
+                    scratchpad: command
+                        .flag("scratchpad")
+                        .or_else(|| command.flag("notes"))
+                        .map(str::to_string),
+                };
+                match self.runtime.run_team_with(&goals, parent, &options) {
                     Ok(record) => {
                         let data = to_value(&record);
                         if record.ok {
@@ -307,6 +315,50 @@ impl AgentCommands {
                         }
                     }
                     Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "scratchpad" => {
+                let Some(id) = command.arg(1) else {
+                    return CommandResponse::err("missing id. usage: team scratchpad <id> [note]");
+                };
+                let note = command.args.get(2..).unwrap_or(&[]).join(" ");
+                if note.trim().is_empty() {
+                    if !ctx.principal.can(Permission::Read) {
+                        return CommandResponse::err(format!(
+                            "permission denied: 'team' requires the 'read' permission (principal '{}' has role '{}')",
+                            ctx.principal.name, ctx.principal.role
+                        ));
+                    }
+                    match self.runtime.list_teams() {
+                        Ok(list) => match list.into_iter().find(|item| item.id == id) {
+                            Some(record) => CommandResponse::ok_data(
+                                format!(
+                                    "team '{id}' scratchpad: {} note(s)",
+                                    record.scratchpad.len()
+                                ),
+                                to_value(&record.scratchpad),
+                            ),
+                            None => CommandResponse::err(format!("team '{id}' not found")),
+                        },
+                        Err(err) => CommandResponse::err(format!("error: {err}")),
+                    }
+                } else {
+                    if !ctx.principal.can(Permission::Execute) {
+                        return CommandResponse::err(format!(
+                            "permission denied: 'team' requires the 'execute' permission (principal '{}' has role '{}')",
+                            ctx.principal.name, ctx.principal.role
+                        ));
+                    }
+                    match self.runtime.append_team_scratchpad(id, &note) {
+                        Ok(record) => CommandResponse::ok_data(
+                            format!(
+                                "team '{id}' scratchpad updated ({} note(s))",
+                                record.scratchpad.len()
+                            ),
+                            to_value(&record),
+                        ),
+                        Err(err) => CommandResponse::err(format!("error: {err}")),
+                    }
                 }
             }
             "list" => {
@@ -363,7 +415,7 @@ impl AgentCommands {
                 }
             }
             other => CommandResponse::err(format!(
-                "unknown team action '{other}'. usage: team <spawn|list|show> ..."
+                "unknown team action '{other}'. usage: team <spawn|list|show|scratchpad> ..."
             )),
         }
     }
@@ -616,8 +668,8 @@ impl CommandExtension for AgentCommands {
             ),
             CommandSpec::new(
                 "team",
-                "team <spawn|list|show> ...",
-                "Run multiple subagents as a team (goals separated by ';;') and aggregate results",
+                "team <spawn|list|show|scratchpad> ...",
+                "Run multiple subagents as a team (goals separated by ';;'; --parallel, --review, --scratchpad) and inspect results",
             ),
         ]
     }

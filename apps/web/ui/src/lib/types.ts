@@ -178,6 +178,23 @@ export type TeamMember = {
 	summary: string;
 };
 
+export type TeamScratchEntry = {
+	author: string;
+	text: string;
+	created_at_ms: number;
+};
+
+export type TeamSynthesis = {
+	reviewer: string;
+	ok: boolean;
+	verdict: string;
+	summary: string;
+	findings: string[];
+	recommendations: string[];
+	fallback_reason?: string | null;
+	created_at_ms: number;
+};
+
 export type TeamRecord = {
 	id: string;
 	parent_session: string;
@@ -186,6 +203,9 @@ export type TeamRecord = {
 	status: 'completed' | 'partial' | 'failed';
 	ok: boolean;
 	summary: string;
+	parallel?: boolean;
+	scratchpad?: TeamScratchEntry[];
+	synthesis?: TeamSynthesis | null;
 	created_at_ms: number;
 	finished_at_ms: number;
 };

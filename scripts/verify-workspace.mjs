@@ -296,8 +296,12 @@ const mockProvider = createServer((req, res) => {
       res.end(JSON.stringify({ error: { message: 'invalid image data url' } }));
       return;
     }
-    let content =
-      imageParts.length > 0 ? `mock-vision(${imageParts.length}): ${last}` : `mock-ai: ${last}`;
+    const systemText = String(parsed.messages?.[0]?.content ?? '');
+    let content = systemText.includes('team reviewer')
+      ? 'reviewer-ok: all members reviewed'
+      : imageParts.length > 0
+        ? `mock-vision(${imageParts.length}): ${last}`
+        : `mock-ai: ${last}`;
     if (parsed.model === 'verify-alt-model') {
       if (parsed.reasoning_effort !== 'high') {
         res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -1443,6 +1447,49 @@ async function main() {
       'read_only permission blocks browser.automate',
       !automateBlocked.ok && /blocked by read_only/.test(automateBlocked.output),
       automateBlocked.output.slice(0, 120)
+    );
+
+    // Advanced team orchestration: parallel members, shared scratchpad and
+    // reviewer/synthesis pass (AI reviewer through the mock provider).
+    const advTeam = await command(
+      'team spawn calculate 6*7 ;; calculate 8*9 --session=verify-team-adv --parallel --review --scratchpad="shared verify notes"'
+    );
+    const advMembers = advTeam.data?.members ?? [];
+    const advScratch = advTeam.data?.scratchpad ?? [];
+    check(
+      'team --parallel --review runs members in parallel with shared scratchpad and reviewer synthesis',
+      advTeam.ok &&
+        advTeam.data?.status === 'completed' &&
+        advTeam.data?.parallel === true &&
+        advMembers.length === 2 &&
+        advMembers[0]?.goal === 'calculate 6*7' &&
+        advMembers[0]?.summary?.includes('succeeded: 42') &&
+        advMembers[1]?.goal === 'calculate 8*9' &&
+        advMembers[1]?.summary?.includes('succeeded: 72') &&
+        advScratch.length === 3 &&
+        advScratch[0]?.author === 'lead' &&
+        advScratch[0]?.text === 'shared verify notes' &&
+        advScratch.filter((entry) => String(entry.author).startsWith('sub-')).length === 2 &&
+        advTeam.data?.synthesis?.reviewer === 'verify-model' &&
+        advTeam.data?.synthesis?.summary === 'reviewer-ok: all members reviewed' &&
+        advTeam.data?.synthesis?.verdict === 'completed' &&
+        advTeam.output.includes('Synthesis (verify-model): reviewer-ok: all members reviewed'),
+      `${advTeam.data?.status} parallel=${advTeam.data?.parallel} scratch=${advScratch.length} reviewer=${advTeam.data?.synthesis?.reviewer}`
+    );
+    const advTeamId = advTeam.data?.id ?? '';
+    const advNote = await command(
+      `team scratchpad ${advTeamId} follow up note`
+    );
+    const advNotes = await command(`team scratchpad ${advTeamId}`);
+    check(
+      'team scratchpad appends and lists shared notes for a persisted team',
+      advNote.ok &&
+        advNote.data?.scratchpad?.length === 4 &&
+        advNote.data?.scratchpad?.[3]?.author === 'user' &&
+        advNote.data?.scratchpad?.[3]?.text === 'follow up note' &&
+        advNotes.ok &&
+        advNotes.data?.length === 4,
+      `${advNotes.output}`
     );
 
     // Git source control: status/diff/stage/unstage/commit in a temp repo.

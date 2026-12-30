@@ -19,6 +19,32 @@ pub struct TeamMember {
     pub summary: String,
 }
 
+/// One note in a team's shared scratchpad.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeamScratchEntry {
+    pub author: String,
+    pub text: String,
+    pub created_at_ms: i64,
+}
+
+/// Reviewer/synthesis pass over the team's member outcomes and scratchpad.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeamSynthesis {
+    /// `rule` for the deterministic reviewer, otherwise the AI model id.
+    pub reviewer: String,
+    pub ok: bool,
+    /// `completed`, `partial` or `failed`.
+    pub verdict: String,
+    pub summary: String,
+    #[serde(default)]
+    pub findings: Vec<String>,
+    #[serde(default)]
+    pub recommendations: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
+    pub created_at_ms: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TeamRecord {
     /// Unique team id (`team-...`).
@@ -30,8 +56,27 @@ pub struct TeamRecord {
     pub status: String,
     pub ok: bool,
     pub summary: String,
+    #[serde(default)]
+    pub parallel: bool,
+    #[serde(default)]
+    pub scratchpad: Vec<TeamScratchEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synthesis: Option<TeamSynthesis>,
     pub created_at_ms: i64,
     pub finished_at_ms: i64,
+}
+
+/// Render scratchpad entries as text for prompts and `{{scratchpad}}`
+/// placeholder substitution inside member goals.
+pub fn render_scratchpad(entries: &[TeamScratchEntry]) -> String {
+    if entries.is_empty() {
+        return "(empty)".to_string();
+    }
+    entries
+        .iter()
+        .map(|entry| format!("[{}] {}", entry.author, entry.text))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub fn new_id() -> String {

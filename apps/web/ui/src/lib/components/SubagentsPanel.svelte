@@ -12,6 +12,10 @@
 	let teams = $state<TeamRecord[]>([]);
 	let goalInput = $state('');
 	let teamGoalInput = $state('');
+	let teamParallel = $state(true);
+	let teamReview = $state(true);
+	let teamScratchpad = $state('');
+	const SCRATCHPAD_TOKEN = '{scratchpad}';
 	let loading = $state(false);
 	let busy = $state(false);
 	let error = $state<string | null>(null);
@@ -54,13 +58,16 @@
 		error = null;
 		notice = null;
 		try {
-			const response = await executeCommand(
-				`team spawn ${quoteArg(goals.join(' ;; '))} --session=${quoteArg(session)}`
-			);
+			let line = `team spawn ${quoteArg(goals.join(' ;; '))} --session=${quoteArg(session)}`;
+			if (teamParallel) line += ' --parallel';
+			if (teamReview) line += ' --review';
+			if (teamScratchpad.trim()) line += ` --scratchpad=${quoteArg(teamScratchpad.trim())}`;
+			const response = await executeCommand(line);
 			const record = response.data as TeamRecord | null;
 			if (response.ok && record) {
-				notice = `team ${record.id} ${record.status} (${record.members.length} members)`;
+				notice = `team ${record.id} ${record.status} (${record.members.length} members${record.parallel ? ', parallel' : ''}${record.synthesis ? ', reviewed' : ''})`;
 				teamGoalInput = '';
+				teamScratchpad = '';
 			} else if (record) {
 				error = `team ${record.id} ${record.status}: ${record.summary.slice(0, 220)}`;
 			} else {
@@ -163,8 +170,28 @@
 		placeholder={'calculate 2 + 2\ncalculate 3 * 3'}
 		aria-label="Team goals"
 	></textarea>
-	<p class="muted small" style="margin: 6px 0 0">1 บรรทัด = 1 subagent; รันเป็นทีมแล้วรวมผลลัพธ์ (completed / partial / failed)</p>
+	<p class="muted small" style="margin: 6px 0 0">
+		1 บรรทัด = 1 subagent; รันเป็นทีมแล้วรวมผลลัพธ์ (completed / partial / failed) — ใช้ <code>{SCRATCHPAD_TOKEN}</code> ใน goal เพื่อแทรก scratchpad ปัจจุบัน
+	</p>
 	<div class="panel-row" style="margin-top: 6px">
+		<input
+			type="text"
+			class="panel-input"
+			bind:value={teamScratchpad}
+			placeholder="shared scratchpad note (optional)"
+			aria-label="Team scratchpad"
+		/>
+	</div>
+	<div class="panel-row team-options" style="margin-top: 6px; flex-wrap: wrap">
+		<label class="settings-check small">
+			<input type="checkbox" bind:checked={teamParallel} aria-label="Team parallel" />
+			<span>Parallel members</span>
+		</label>
+		<label class="settings-check small">
+			<input type="checkbox" bind:checked={teamReview} aria-label="Team reviewer" />
+			<span>Reviewer synthesis</span>
+		</label>
+		<span style="flex: 1"></span>
 		<button
 			type="button"
 			class="panel-btn"
@@ -195,9 +222,26 @@
 						</span>
 					</div>
 					<div class="subagent-meta">
-						{team.id} · parent {team.parent_session} · {team.members.length} members · {formatTime(team.created_at_ms)}
+						{team.id} · parent {team.parent_session} · {team.members.length} members{team.parallel ? ' · parallel' : ''}{team.synthesis ? ' · reviewed' : ''} · {formatTime(team.created_at_ms)}
 					</div>
 					<pre class="subagent-summary">{team.summary}</pre>
+					{#if team.synthesis}
+						<div class="team-synthesis" aria-label="Team synthesis">
+							<div class="subagent-top">
+								<span class="muted small">Reviewer synthesis</span>
+								<span class="badge {team.synthesis.ok ? 'badge-good' : 'badge-warn'}">{team.synthesis.reviewer}</span>
+							</div>
+							<pre class="subagent-summary">{team.synthesis.summary}</pre>
+							{#if team.synthesis.recommendations?.length}
+								<div class="muted small">{team.synthesis.recommendations.join(' ')}</div>
+							{/if}
+						</div>
+					{/if}
+					{#if team.scratchpad && team.scratchpad.length > 0}
+						<pre class="team-scratchpad mono" aria-label="Team scratchpad">{team.scratchpad
+								.map((entry) => `[${entry.author}] ${entry.text}`)
+								.join('\n')}</pre>
+					{/if}
 				</div>
 			{/each}
 		</div>

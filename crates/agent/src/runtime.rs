@@ -73,6 +73,135 @@ pub struct ModelReport {
     pub base_url: String,
 }
 
+/// Options for [`AgentRuntime::run_team_with`].
+#[derive(Debug, Clone, Default)]
+pub struct TeamOptions {
+    /// Run members concurrently on scoped threads (order is preserved).
+    pub parallel: bool,
+    /// Run a reviewer/synthesis pass after members finish.
+    pub review: bool,
+    /// Optional initial shared scratchpad note.
+    pub scratchpad: Option<String>,
+}
+
+fn member_outcome_line(member: &crate::team::TeamMember) -> &str {
+    member
+        .summary
+        .lines()
+        .find(|line| line.contains("succeeded") || line.contains("failed"))
+        .or_else(|| member.summary.lines().next())
+        .unwrap_or("")
+}
+
+fn rule_synthesis(
+    members: &[crate::team::TeamMember],
+    status: &str,
+    ok: bool,
+    fallback_reason: Option<String>,
+) -> crate::team::TeamSynthesis {
+    let total = members.len();
+    let succeeded = members.iter().filter(|member| member.ok).count();
+    let mut findings = vec![format!("{succeeded}/{total} members succeeded ({status})")];
+    for (index, member) in members.iter().enumerate() {
+        if !member.ok {
+            findings.push(format!(
+                "member {} failed: {} — {}",
+                index + 1,
+                member.goal,
+                member_outcome_line(member)
+            ));
+        }
+    }
+    let recommendations = if succeeded == total {
+        vec!["No follow-up required: every member goal completed.".to_string()]
+    } else {
+        vec![format!(
+            "Review {} failed member(s) and retry with narrower goals.",
+            total - succeeded
+        )]
+    };
+    let summary = match &fallback_reason {
+        Some(reason) => {
+            format!("{status}: {succeeded}/{total} members succeeded (rule fallback: {reason})")
+        }
+        None => format!("{status}: {succeeded}/{total} members succeeded"),
+    };
+    crate::team::TeamSynthesis {
+        reviewer: "rule".to_string(),
+        ok,
+        verdict: status.to_string(),
+        summary,
+        findings,
+        recommendations,
+        fallback_reason,
+        created_at_ms: wor_model::now_ms(),
+    }
+}
+
+fn run_team_member(
+    runtime: &AgentRuntime,
+    index: usize,
+    goal: &str,
+    parent_session: &str,
+    scratchpad: &Arc<Mutex<Vec<crate::team::TeamScratchEntry>>>,
+) -> crate::team::TeamMember {
+    let effective_goal = {
+        let guard = scratchpad
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if goal.contains("{{scratchpad}}") {
+            goal.replace("{{scratchpad}}", &crate::team::render_scratchpad(&guard))
+        } else {
+            goal.to_string()
+        }
+    };
+    match runtime.run_subagent(&effective_goal, parent_session) {
+        Ok(record) => {
+            let detail = record
+                .summary
+                .lines()
+                .find(|line| line.contains("succeeded") || line.contains("failed"))
+                .or_else(|| record.summary.lines().next())
+                .unwrap_or("")
+                .to_string();
+            scratchpad
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(crate::team::TeamScratchEntry {
+                    author: record.id.clone(),
+                    text: format!("{goal} -> {detail}"),
+                    created_at_ms: wor_model::now_ms(),
+                });
+            crate::team::TeamMember {
+                subagent_id: record.id,
+                goal: goal.to_string(),
+                ok: record.ok,
+                status: record.status,
+                steps: record.steps,
+                summary: record.summary,
+            }
+        }
+        Err(err) => {
+            scratchpad
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(crate::team::TeamScratchEntry {
+                    author: format!("member-{}", index + 1),
+                    text: format!("{goal} -> error: {err}"),
+                    created_at_ms: wor_model::now_ms(),
+                });
+            crate::team::TeamMember {
+                subagent_id: String::new(),
+                goal: goal.to_string(),
+                ok: false,
+                status: "failed".to_string(),
+                steps: 0,
+                summary: format!("error: {err}"),
+            }
+        }
+    }
+}
+
 fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         text.to_string()
@@ -201,13 +330,25 @@ impl AgentRuntime {
         Ok(crate::subagent::load(core.as_ref()))
     }
 
-    /// Run an agent team: one subagent per goal (sequentially), aggregating
-    /// member outcomes into a persisted [`TeamRecord`]. A failing member does
-    /// not stop the remaining members.
+    /// Run an agent team sequentially with default options.
     pub fn run_team(
         &self,
         goals: &[String],
         parent_session: &str,
+    ) -> Result<crate::team::TeamRecord, AgentError> {
+        self.run_team_with(goals, parent_session, &TeamOptions::default())
+    }
+
+    /// Run an agent team: one subagent per goal, aggregating member outcomes
+    /// into a persisted [`TeamRecord`]. With `options.parallel` members run
+    /// concurrently on scoped threads; every member reads/updates a shared
+    /// scratchpad, and `options.review` adds a reviewer/synthesis pass over
+    /// the outcomes. A failing member does not stop the remaining members.
+    pub fn run_team_with(
+        &self,
+        goals: &[String],
+        parent_session: &str,
+        options: &TeamOptions,
     ) -> Result<crate::team::TeamRecord, AgentError> {
         let goals: Vec<String> = goals
             .iter()
@@ -228,29 +369,64 @@ impl AgentRuntime {
                 "id": id,
                 "parent_session": parent_session,
                 "goals": goals,
+                "parallel": options.parallel,
+                "review": options.review,
             }),
         );
-        let mut members = Vec::with_capacity(goals.len());
-        for goal in &goals {
-            match self.run_subagent(goal, parent_session) {
-                Ok(record) => members.push(crate::team::TeamMember {
-                    subagent_id: record.id,
-                    goal: goal.clone(),
-                    ok: record.ok,
-                    status: record.status,
-                    steps: record.steps,
-                    summary: record.summary,
-                }),
-                Err(err) => members.push(crate::team::TeamMember {
-                    subagent_id: String::new(),
-                    goal: goal.clone(),
-                    ok: false,
-                    status: "failed".to_string(),
-                    steps: 0,
-                    summary: format!("error: {err}"),
-                }),
-            }
+        let scratchpad = Arc::new(Mutex::new(Vec::<crate::team::TeamScratchEntry>::new()));
+        if let Some(seed) = options
+            .scratchpad
+            .as_deref()
+            .map(str::trim)
+            .filter(|seed| !seed.is_empty())
+        {
+            scratchpad
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(crate::team::TeamScratchEntry {
+                    author: "lead".to_string(),
+                    text: seed.to_string(),
+                    created_at_ms,
+                });
         }
+        let members: Vec<crate::team::TeamMember> = if options.parallel && goals.len() > 1 {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = goals
+                    .iter()
+                    .enumerate()
+                    .map(|(index, goal)| {
+                        let shared = Arc::clone(&scratchpad);
+                        let goal = goal.clone();
+                        scope.spawn(move || {
+                            run_team_member(self, index, &goal, parent_session, &shared)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, handle)| match handle.join() {
+                        Ok(member) => member,
+                        Err(_) => crate::team::TeamMember {
+                            subagent_id: String::new(),
+                            goal: goals[index].clone(),
+                            ok: false,
+                            status: "failed".to_string(),
+                            steps: 0,
+                            summary: "error: subagent thread panicked".to_string(),
+                        },
+                    })
+                    .collect()
+            })
+        } else {
+            goals
+                .iter()
+                .enumerate()
+                .map(|(index, goal)| {
+                    run_team_member(self, index, goal, parent_session, &scratchpad)
+                })
+                .collect()
+        };
         let total = members.len();
         let succeeded = members.iter().filter(|member| member.ok).count();
         let ok = succeeded == total;
@@ -262,19 +438,37 @@ impl AgentRuntime {
             "failed"
         };
         let mut lines = vec![format!(
-            "Team {id}: {succeeded}/{total} members succeeded ({status})"
+            "Team {id}: {succeeded}/{total} members succeeded ({status}){}",
+            if options.parallel { " [parallel]" } else { "" }
         )];
         for (index, member) in members.iter().enumerate() {
             // Prefer the line that carries the outcome (e.g. "math.evaluate -
             // succeeded: 4"); fall back to the first line for planning errors.
-            let detail = member
-                .summary
-                .lines()
-                .find(|line| line.contains("succeeded") || line.contains("failed"))
-                .or_else(|| member.summary.lines().next())
-                .unwrap_or("");
+            let detail = member_outcome_line(member);
             lines.push(format!("{}. {} - {}", index + 1, member.goal, detail));
         }
+        let scratchpad_entries = scratchpad
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let synthesis = if options.review {
+            let synthesis = Self::synthesize_team(
+                &core,
+                &id,
+                &goals,
+                &members,
+                &scratchpad_entries,
+                status,
+                ok,
+            );
+            lines.push(format!(
+                "Synthesis ({}): {}",
+                synthesis.reviewer, synthesis.summary
+            ));
+            Some(synthesis)
+        } else {
+            None
+        };
         let record = crate::team::TeamRecord {
             id: id.clone(),
             parent_session: parent_session.to_string(),
@@ -283,6 +477,9 @@ impl AgentRuntime {
             status: status.to_string(),
             ok,
             summary: lines.join("\n"),
+            parallel: options.parallel,
+            scratchpad: scratchpad_entries,
+            synthesis,
             created_at_ms,
             finished_at_ms: wor_model::now_ms(),
         };
@@ -299,9 +496,91 @@ impl AgentRuntime {
                 "status": record.status,
                 "members": record.members.len(),
                 "succeeded": succeeded,
+                "parallel": record.parallel,
+                "reviewed": record.synthesis.is_some(),
             }),
         );
         Ok(record)
+    }
+
+    fn synthesize_team(
+        core: &Arc<Core>,
+        team_id: &str,
+        goals: &[String],
+        members: &[crate::team::TeamMember],
+        scratchpad: &[crate::team::TeamScratchEntry],
+        status: &str,
+        ok: bool,
+    ) -> crate::team::TeamSynthesis {
+        let config = core.config();
+        if !config.ai.enabled || !crate::llm::chat_configured(&config.ai) {
+            return rule_synthesis(members, status, ok, None);
+        }
+        let member_lines = members
+            .iter()
+            .enumerate()
+            .map(|(index, member)| {
+                format!(
+                    "Member {}: goal={} | {} | {}",
+                    index + 1,
+                    member.goal,
+                    member.status,
+                    member_outcome_line(member)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let system = "You are the team reviewer for WOR. Review the member results and shared scratchpad, then give a concise synthesis with risks or next steps. Answer in the user's language.".to_string();
+        let user = format!(
+            "Team {team_id} status: {status} ({} of {} members succeeded)\nGoals: {}\nMember results:\n{member_lines}\nShared scratchpad:\n{}\nWrite a concise reviewer synthesis.",
+            members.iter().filter(|member| member.ok).count(),
+            members.len(),
+            goals.join(" ;; "),
+            crate::team::render_scratchpad(scratchpad)
+        );
+        let messages = vec![("system".to_string(), system), ("user".to_string(), user)];
+        match crate::llm::complete_with(&config.ai, &messages, &crate::llm::ChatOptions::default())
+        {
+            Ok(reply) if !reply.trim().is_empty() => {
+                let reviewer = config.ai.model.clone().unwrap_or_else(|| "ai".to_string());
+                let mut synthesis = rule_synthesis(members, status, ok, None);
+                synthesis.reviewer = reviewer;
+                synthesis.summary = reply.trim().to_string();
+                synthesis
+            }
+            Ok(_) => rule_synthesis(
+                members,
+                status,
+                ok,
+                Some("AI reviewer returned an empty reply".to_string()),
+            ),
+            Err(err) => rule_synthesis(members, status, ok, Some(err)),
+        }
+    }
+
+    /// Append a note to a persisted team's scratchpad.
+    pub fn append_team_scratchpad(
+        &self,
+        id: &str,
+        text: &str,
+    ) -> Result<crate::team::TeamRecord, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("scratchpad note must not be empty".to_string());
+        }
+        let core = self.core().map_err(|err| err.to_string())?;
+        let mut list = crate::team::load(&core);
+        let Some(record) = list.iter_mut().find(|item| item.id == id) else {
+            return Err(format!("team '{id}' not found"));
+        };
+        record.scratchpad.push(crate::team::TeamScratchEntry {
+            author: "user".to_string(),
+            text: text.to_string(),
+            created_at_ms: wor_model::now_ms(),
+        });
+        let updated = record.clone();
+        crate::team::save(&core, list);
+        Ok(updated)
     }
 
     /// All persisted team records (oldest first).

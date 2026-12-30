@@ -261,12 +261,15 @@ function startMockProvider(port) {
             last = lastMessage?.content ?? '';
           }
           const imageSuffix = imageCount > 0 ? ` [${imageCount} image]` : '';
+          const systemText =
+            typeof parsed.messages?.[0]?.content === 'string' ? parsed.messages[0].content : '';
+          const content = systemText.includes('team reviewer')
+            ? 'reviewer-ok: UI team reviewed'
+            : `mock-ui-reply: ${last}${imageSuffix}`;
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(
             JSON.stringify({
-              choices: [
-                { message: { role: 'assistant', content: `mock-ui-reply: ${last}${imageSuffix}` } }
-              ],
+              choices: [{ message: { role: 'assistant', content } }],
               usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 }
             })
           );
@@ -789,8 +792,10 @@ async function runUiTests(desktopUrl, mcpUrl) {
       String(subagentInfo || '').split('\n')[0]
     );
 
-    // 2e. Agent team: two goals in one team run, aggregated summary.
+    // 2e. Agent team: two goals in one team run, aggregated summary,
+    // parallel members, shared scratchpad and reviewer synthesis.
     await fill('[aria-label="Team goals"]', 'calculate 2 + 2\ncalculate 3 * 3');
+    await fill('[aria-label="Team scratchpad"]', 'ui shared note');
     await sleep(120);
     await click('[aria-label="Run team"]');
     const teamInfo = await waitFor(
@@ -809,6 +814,29 @@ async function runUiTests(desktopUrl, mcpUrl) {
       'headless UI: agent team runs members and aggregates results (4 + 9)',
       typeof teamInfo === 'string' && teamInfo.includes('2/2 members succeeded'),
       String(teamInfo || '').split('\n')[0]
+    );
+    const advTeamUi = await waitFor(
+      `(() => {
+        const item = document.querySelector('.team-item');
+        if (!item) return false;
+        const meta = item.querySelector('.subagent-meta')?.innerText || '';
+        const synth = item.querySelector('.team-synthesis')?.innerText || '';
+        const scratch = item.querySelector('.team-scratchpad')?.innerText || '';
+        return meta.includes('parallel') &&
+          meta.includes('reviewed') &&
+          synth.includes('reviewer-ok: UI team reviewed') &&
+          scratch.includes('ui shared note') &&
+          scratch.includes('calculate 3 * 3 ->')
+          ? { meta, synth: synth.replace(/\\s+/g, ' ').slice(0, 80), scratch: scratch.slice(0, 140) }
+          : false;
+      })()`,
+      'advanced team synthesis and scratchpad in UI',
+      15000
+    );
+    check(
+      'headless UI: agent team runs in parallel with shared scratchpad and reviewer synthesis',
+      Boolean(advTeamUi && advTeamUi.synth.includes('reviewer-ok')),
+      String(advTeamUi?.synth || '')
     );
 
     // 2f. Worktrees tab: create a git worktree for the session, then remove it.

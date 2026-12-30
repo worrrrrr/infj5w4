@@ -2675,6 +2675,31 @@ select.panel-input {
 	margin-top: 7px;
 }
 
+.team-synthesis {
+	margin-top: 8px;
+	padding: 7px 8px;
+	border-radius: 8px;
+	border: 1px solid rgba(134, 239, 172, 0.22);
+	background: rgba(22, 101, 52, 0.12);
+}
+
+.team-scratchpad {
+	margin: 8px 0 0;
+	padding: 7px 8px;
+	border-radius: 8px;
+	border: 1px solid rgba(148, 163, 184, 0.18);
+	background: #060a10;
+	font-size: 0.72rem;
+	line-height: 1.45;
+	white-space: pre-wrap;
+}
+
+.team-options label {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+}
+
 .git-entries {
 	display: flex;
 	flex-direction: column;

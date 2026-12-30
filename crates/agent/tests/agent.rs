@@ -1476,3 +1476,168 @@ fn image_generate_handles_b64_url_save_and_provider_errors() {
 
     server.join().unwrap();
 }
+
+#[test]
+fn team_parallel_scratchpad_and_reviewer_synthesis() {
+    // 1. Rule reviewer + parallel members + shared scratchpad.
+    let (core, _agent, _dir) = setup();
+    let team = run_line(
+        &core,
+        "team spawn calculate 2+2 ;; calculate 3*3 ;; blah nonsense --session=parent-adv --parallel --review --scratchpad=\"shared context\"",
+    );
+    assert!(!team.ok, "{}", team.output);
+    assert_eq!(team.data["status"], "partial");
+    assert_eq!(team.data["parallel"], true);
+    let members = team.data["members"].as_array().unwrap();
+    assert_eq!(members.len(), 3);
+    assert_eq!(members[0]["ok"], true);
+    assert_eq!(members[1]["ok"], true);
+    assert_eq!(members[2]["ok"], false);
+    assert!(
+        members[0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("succeeded: 4")
+    );
+    assert!(
+        members[1]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("succeeded: 9")
+    );
+
+    let synthesis = &team.data["synthesis"];
+    assert_eq!(synthesis["reviewer"], "rule");
+    assert_eq!(synthesis["verdict"], "partial");
+    assert_eq!(synthesis["ok"], false);
+    assert!(
+        synthesis["summary"]
+            .as_str()
+            .unwrap()
+            .contains("2/3 members succeeded"),
+        "{}",
+        synthesis["summary"]
+    );
+    let findings = synthesis["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 2, "{findings:?}");
+    assert!(findings[1].as_str().unwrap().contains("member 3 failed"));
+    assert!(!synthesis["recommendations"].as_array().unwrap().is_empty());
+    assert!(team.data["synthesis"].get("fallback_reason").is_none());
+    assert!(team.output.contains("Synthesis (rule):"), "{}", team.output);
+
+    let scratchpad = team.data["scratchpad"].as_array().unwrap();
+    assert_eq!(scratchpad.len(), 4, "{scratchpad:?}");
+    assert_eq!(scratchpad[0]["author"], "lead");
+    assert_eq!(scratchpad[0]["text"], "shared context");
+    assert!(scratchpad.iter().any(
+        |entry| entry["author"].as_str().unwrap().starts_with("sub-")
+            && entry["text"].as_str().unwrap().contains("calculate 2+2 ->")
+    ));
+    // Member order is preserved even with parallel execution.
+    assert_eq!(members[0]["goal"], "calculate 2+2");
+    assert_eq!(members[1]["goal"], "calculate 3*3");
+    assert_eq!(members[2]["goal"], "blah nonsense");
+
+    let team_id = team.data["id"].as_str().unwrap().to_string();
+    let notes = run_line(&core, &format!("team scratchpad {team_id}"));
+    assert!(notes.ok, "{}", notes.output);
+    assert_eq!(notes.data.as_array().unwrap().len(), 4);
+    let appended = run_line(
+        &core,
+        &format!("team scratchpad {team_id} reviewer follow up"),
+    );
+    assert!(appended.ok, "{}", appended.output);
+    assert_eq!(appended.data["scratchpad"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        appended.data["scratchpad"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["author"],
+        "user"
+    );
+    assert!(!run_line(&core, "team scratchpad team-missing note").ok);
+    assert!(!run_line(&core, "team scratchpad").ok);
+
+    // 2. AI reviewer synthesis when a provider is configured.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).unwrap();
+        let mut content_length = 0usize;
+        loop {
+            let mut header = String::new();
+            if reader.read_line(&mut header).unwrap() == 0 {
+                break;
+            }
+            let trimmed = header.trim_end();
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = trimmed.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                content_length = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0u8; content_length];
+        reader.read_exact(&mut body).unwrap();
+        let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let messages = request["messages"].as_array().unwrap();
+        let system = messages[0]["content"].as_str().unwrap();
+        let user = messages[1]["content"].as_str().unwrap();
+        assert!(system.contains("team reviewer"), "{system}");
+        assert!(user.contains("Member results:"), "{user}");
+        assert!(user.contains("calculate 4+4"), "{user}");
+        assert!(user.contains("note-for-ai"), "{user}");
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(messages[1]["role"], "user");
+        let response_body = serde_json::json!({
+            "choices": [{"message": {"role": "assistant", "content": "AI reviewer: ship it"}}],
+            "usage": {"prompt_tokens": 30, "completion_tokens": 5, "total_tokens": 35}
+        })
+        .to_string();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            response_body.len(),
+            response_body
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+    });
+    core.set_config_value("ai.base_url", &format!("http://{addr}/v1/chat/completions"))
+        .unwrap();
+    core.set_config_value("ai.model", "review-model").unwrap();
+    core.set_config_value("ai.api_key_env", "PATH").unwrap();
+    core.set_config_value("ai.enabled", "true").unwrap();
+    let reviewed = run_line(
+        &core,
+        "team spawn calculate 4+4 ;; calculate 5+5 --session=parent-ai --parallel --review --scratchpad=note-for-ai",
+    );
+    assert!(reviewed.ok, "{}", reviewed.output);
+    assert_eq!(reviewed.data["status"], "completed");
+    assert_eq!(reviewed.data["parallel"], true);
+    let ai_synthesis = &reviewed.data["synthesis"];
+    assert_eq!(ai_synthesis["reviewer"], "review-model");
+    assert_eq!(ai_synthesis["summary"], "AI reviewer: ship it");
+    assert_eq!(ai_synthesis["verdict"], "completed");
+    assert!(ai_synthesis.get("fallback_reason").is_none());
+    assert!(
+        reviewed
+            .output
+            .contains("Synthesis (review-model): AI reviewer: ship it")
+    );
+    let scratchpad = reviewed.data["scratchpad"].as_array().unwrap();
+    assert_eq!(scratchpad.len(), 3);
+    assert!(
+        scratchpad
+            .iter()
+            .any(|entry| entry["text"].as_str().unwrap().contains("calculate 5+5 ->"))
+    );
+    server.join().unwrap();
+}
