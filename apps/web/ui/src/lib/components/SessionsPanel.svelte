@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { errorText, executeCommand, quoteArg } from '#lib/api.ts';
 	import type { ChatMessage, SessionSummary } from '#lib/types.ts';
 
 	let {
@@ -12,7 +13,8 @@
 		onexport,
 		onfork,
 		ontogglearchive,
-		onclear
+		onclear,
+		onimported
 	}: {
 		chatSession?: string;
 		sessions: SessionSummary[];
@@ -25,11 +27,45 @@
 		onfork: () => Promise<void> | void;
 		ontogglearchive: () => void;
 		onclear: () => Promise<void> | void;
+		onimported?: (sessionId: string) => Promise<void> | void;
 	} = $props();
 
 	let sessionQuery = $state('');
 	let showArchived = $state(false);
 	let sessionTitleInput = $state('');
+	let importInputEl: HTMLInputElement | undefined = $state();
+	let importBusy = $state(false);
+	let importError = $state<string | null>(null);
+	let importNotice = $state<string | null>(null);
+
+	async function onImportFile(event: Event): Promise<void> {
+		const input = event.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		input.value = '';
+		importError = null;
+		importNotice = null;
+		if (!file) return;
+		importBusy = true;
+		try {
+			const text = await file.text();
+			const response = await executeCommand(`session import ${quoteArg(text)} --replace`);
+			const data = response.data as { session?: string; imported?: number } | null;
+			if (!response.ok || !data?.session) {
+				importError = response.output || 'นำเข้า session ไม่สำเร็จ';
+				return;
+			}
+			importNotice = `imported ${data.imported ?? 0} messages into '${data.session}'`;
+			if (onimported) await onimported(data.session);
+			else {
+				chatSession = data.session;
+				await onloadhistory();
+			}
+		} catch (err) {
+			importError = errorText(err);
+		} finally {
+			importBusy = false;
+		}
+	}
 
 	let filteredSessions = $derived.by(() => {
 		const query = sessionQuery.trim().toLowerCase();
@@ -87,6 +123,23 @@
 	</div>
 	<div class="panel-row" style="margin-top: 7px; flex-wrap: wrap">
 		<button type="button" class="panel-btn" onclick={onexport}>Export JSON</button>
+		<button
+			type="button"
+			class="panel-btn"
+			disabled={importBusy}
+			aria-label="Import session JSON"
+			onclick={() => importInputEl?.click()}
+		>
+			{importBusy ? 'Importing…' : 'Import JSON'}
+		</button>
+		<input
+			bind:this={importInputEl}
+			type="file"
+			accept="application/json,.json"
+			hidden
+			aria-label="Import session file"
+			onchange={onImportFile}
+		/>
 		<button type="button" class="panel-btn" disabled={messages.length === 0} onclick={() => void onfork()}>
 			Fork
 		</button>
@@ -102,6 +155,12 @@
 			Clear chat
 		</button>
 	</div>
+	{#if importError}
+		<p class="files-error small" role="alert">{importError}</p>
+	{/if}
+	{#if importNotice}
+		<p class="muted small" style="margin: 6px 0 0">{importNotice}</p>
+	{/if}
 </div>
 
 <div class="panel-card">

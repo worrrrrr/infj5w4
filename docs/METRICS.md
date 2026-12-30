@@ -10,7 +10,7 @@ Source: `docs/FEATURES.md`, which lists features observed in the reference apps 
 
 - Score = `(Done + 0.5 × Partial) / Total tracked rows × 100`
 - A row is only `Done` when it has an implementation pointer **and** a verification entry (Rust test, checker step, or headless UI check).
-- Baseline (2026-12-30): **100%** = 22 Done / 0 Partial / 0 Not yet of the tracked inventory (subagents, agent teams, worktrees, plugin/skills manager all complete). Next parity work is expanding the tracked inventory with more reference-app surface (e.g. OpenCode automations/MCP/import-export, DeepSeek settings/connectors/jobs) so the denominator grows honestly.
+- Baseline (2026-12-30): **92%** = 23 Done / 0 Partial / 2 Not yet of the expanded 25-row inventory. Newly added row #23 Session import/export is Done; newly exposed gaps are #24 MCP servers/connectors and #25 Settings/custom instructions/keybindings. The denominator was intentionally expanded after the tracked inventory hit 100% so the score reflects remaining reference-app surface honestly.
 - Limitation: the denominator is our *tracked* inventory, not every one of DeepSeek's ~75 UI packages or OpenCode's full surface. New reference features must be added to the table before claiming coverage. This metric says "closes the tracked gap", not "identical to the reference app".
 
 ## 2. Verification depth (does it actually work)
@@ -19,9 +19,9 @@ Source: headless checkers that start real processes and drive real UI, no manual
 
 | Check | What it proves | Baseline |
 |---|---|---|
-| `cargo test --workspace` | Rust unit/integration tests against the real core/backends | 169 passed / 0 failed |
-| `node scripts/verify-workspace.mjs` | real `wor-server` + mock OpenAI provider: HTTP/API, commands, backends, persistence, subagents/teams/worktrees/skills/plugins, permissions, approvals, schedules, browser/files, feedback, usage | 101 checks |
-| `node scripts/verify-desktop.mjs` | `wor-desktop --check*` + windowless `--serve-workspace` driven by headless Edge/Chrome CDP (chat, plan review, usage/feedback/read-aloud, permissions, approvals, subagents/teams, worktrees, plugins/skills, automations, files, docs, browser, reading) | 30 checks |
+| `cargo test --workspace` | Rust unit/integration tests against the real core/backends | 170 passed / 0 failed |
+| `node scripts/verify-workspace.mjs` | real `wor-server` + mock OpenAI provider: HTTP/API, commands, backends, persistence, subagents/teams/worktrees/skills/plugins, session import/export, permissions, approvals, schedules, browser/files, feedback, usage | 110 checks |
+| `node scripts/verify-desktop.mjs` | `wor-desktop --check*` + windowless `--serve-workspace` driven by headless Edge/Chrome CDP (chat, plan review, usage/feedback/read-aloud, permissions, approvals, subagents/teams, worktrees, plugins/skills, session import, automations, files, docs, browser, reading) | 31 checks |
 | Manual live-provider runs (Groq `openai/gpt-oss-120b`) | real model request/response, reasoning effort, attachments | done ad hoc (not in CI) |
 
 Rules:

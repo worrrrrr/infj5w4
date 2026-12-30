@@ -851,6 +851,46 @@ async function runUiTests(desktopUrl) {
       String(browserInfo?.title || '').slice(0, 60)
     );
 
+    // 4d. Sessions tab: import a session JSON file and load its messages.
+    const importSessionId = `ui-import-${Date.now().toString(36).slice(-4)}`;
+    const importPayload = JSON.stringify({
+      session: importSessionId,
+      exported_at: new Date().toISOString(),
+      messages: [
+        { id: 'u1', role: 'user', content: 'imported question' },
+        { id: 'a1', role: 'assistant', content: 'imported answer', ok: true }
+      ]
+    });
+    await clickByText('.context-panel', '[role="tab"]', 'Sessions');
+    await waitFor(`Boolean(document.querySelector('[aria-label="Import session file"]'))`, 'Sessions tab');
+    await evaluate(`(() => {
+      const input = document.querySelector('[aria-label="Import session file"]');
+      const dt = new DataTransfer();
+      dt.items.add(new File([${JSON.stringify(importPayload)}], 'session.json', { type: 'application/json' }));
+      input.files = dt.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`);
+    await waitFor(
+      `document.querySelector('[aria-label="Workspace session"]')?.value === ${JSON.stringify(importSessionId)}`,
+      'imported session selected',
+      15000
+    );
+    await clickByText('.rail', '[role="tab"]', 'Workspace');
+    const importedChat = await waitFor(
+      `(() => {
+        const text = document.querySelector('.chat-messages')?.innerText || '';
+        return text.includes('imported question') && text.includes('imported answer');
+      })()`,
+      'imported messages visible in Workspace',
+      15000
+    );
+    check(
+      'headless UI: Sessions tab imports a JSON session file and loads its messages',
+      importedChat === true,
+      importSessionId
+    );
+
     // 5. Reading tab computes the combined 4-system reading.
     await clickByText('.rail', '[role="tab"]', 'Reading');
     await waitFor(`Boolean(document.querySelector('.reading-form'))`, 'Reading tab');

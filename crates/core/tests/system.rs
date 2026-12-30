@@ -1901,3 +1901,124 @@ fn skills_and_plugins_are_discovered_installed_and_plugin_commands_run() {
     );
     reopened.shutdown().unwrap();
 }
+
+#[test]
+fn sessions_export_and_import_json_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+    core.context()
+        .append("src-export", wor_context::MessageRole::User, "hello export")
+        .unwrap();
+    core.context()
+        .append(
+            "src-export",
+            wor_context::MessageRole::Assistant,
+            "hi there",
+        )
+        .unwrap();
+    core.context()
+        .set_title("src-export", "Exported Chat")
+        .unwrap();
+
+    let export = core.execute_line(&ctx, "session export src-export");
+    assert!(export.ok, "{}", export.output);
+    assert_eq!(export.data["id"], "src-export");
+    assert_eq!(export.data["title"], "Exported Chat");
+    assert_eq!(export.data["messages"].as_array().unwrap().len(), 2);
+    assert!(export.output.contains("\"messages\""), "{}", export.output);
+    assert!(!core.execute_line(&ctx, "session export missing-session").ok);
+
+    let compact = serde_json::to_string(&export.data).unwrap();
+    let imported = core.execute_line(
+        &ctx,
+        &format!("session import {compact} --session=imported-one"),
+    );
+    assert!(imported.ok, "{}", imported.output);
+    assert_eq!(imported.data["imported"], 2);
+    assert_eq!(imported.data["session"], "imported-one");
+    let show = core.execute_line(&ctx, "memory show imported-one");
+    assert!(show.ok, "{}", show.output);
+    assert_eq!(show.data["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(show.data["messages"][0]["content"], "hello export");
+    assert_eq!(show.data["messages"][1]["role"], "assistant");
+    assert_eq!(show.data["title"], "Exported Chat");
+
+    // UI export format: {"session":"name","exported_at":...,"messages":[...]}.
+    let ui = r#"{"session":"ui-import","exported_at":"2026-01-01T00:00:00Z","messages":[{"id":"u-1","role":"user","content":"from ui export"},{"id":"a-1","role":"assistant","content":"ui answer","ok":true}]}"#;
+    let ui_import = core.execute_line(&ctx, &format!("session import {ui}"));
+    assert!(ui_import.ok, "{}", ui_import.output);
+    assert_eq!(ui_import.data["session"], "ui-import");
+    assert_eq!(ui_import.data["imported"], 2);
+    let ui_show = core.execute_line(&ctx, "memory show ui-import");
+    assert!(ui_show.ok);
+    assert_eq!(ui_show.data["messages"][0]["content"], "from ui export");
+    assert_eq!(ui_show.data["messages"][1]["content"], "ui answer");
+
+    let duplicate = core.execute_line(&ctx, &format!("session import {ui}"));
+    assert!(!duplicate.ok);
+    assert!(
+        duplicate.output.contains("already exists"),
+        "{}",
+        duplicate.output
+    );
+    let replace_json =
+        r#"{"session":"ui-import","messages":[{"role":"user","content":"replaced only"}]}"#;
+    let replaced = core.execute_line(&ctx, &format!("session import {replace_json} --replace"));
+    assert!(replaced.ok, "{}", replaced.output);
+    assert_eq!(replaced.data["imported"], 1);
+    let replaced_show = core.execute_line(&ctx, "memory show ui-import");
+    assert_eq!(replaced_show.data["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        replaced_show.data["messages"][0]["content"],
+        "replaced only"
+    );
+
+    let bad_json = core.execute_line(&ctx, "session import notjson");
+    assert!(!bad_json.ok);
+    assert!(
+        bad_json.output.contains("not valid JSON"),
+        "{}",
+        bad_json.output
+    );
+    let bad_role = core.execute_line(
+        &ctx,
+        r#"session import {"session":"badrole","messages":[{"role":"robot","content":"x"}]}"#,
+    );
+    assert!(!bad_role.ok);
+    assert!(
+        bad_role.output.contains("unknown role"),
+        "{}",
+        bad_role.output
+    );
+    assert!(!core.execute_line(&ctx, "memory show badrole").ok);
+    let bad_id = core.execute_line(
+        &ctx,
+        r#"session import {"session":"bad/id","messages":[{"role":"user","content":"x"}]}"#,
+    );
+    assert!(!bad_id.ok);
+    assert!(
+        bad_id.output.contains("invalid session id"),
+        "{}",
+        bad_id.output
+    );
+    let empty = core.execute_line(
+        &ctx,
+        r#"session import {"session":"empty-s","messages":[]}"#,
+    );
+    assert!(!empty.ok);
+    assert!(empty.output.contains("no messages"), "{}", empty.output);
+    let mixed = core.execute_line(
+        &ctx,
+        r#"session import {"session":"bad-mixed","messages":[{"role":"user","content":"ok"},{"role":"robot","content":"x"}]}"#,
+    );
+    assert!(!mixed.ok);
+    assert!(!core.execute_line(&ctx, "memory show bad-mixed").ok);
+    let events = core.execute_line(&ctx, "events --limit=30");
+    assert!(
+        events.output.contains("memory_updated"),
+        "{}",
+        events.output
+    );
+}

@@ -737,6 +737,96 @@ async function main() {
       'event present'
     );
 
+    // Session export / import: JSON round-trip, UI export format, validation.
+    const exported = await command('session export verify-chat');
+    check(
+      'session export returns full JSON with messages and title',
+      exported.ok &&
+        exported.data?.id === 'verify-chat' &&
+        exported.data?.title === 'My Chat' &&
+        exported.data?.messages?.length === 4 &&
+        exported.output.includes('"messages"'),
+      `id=${exported.data?.id} title=${exported.data?.title} messages=${exported.data?.messages?.length}`
+    );
+    const exportedCompact = JSON.stringify(exported.data);
+    const imported = await command(
+      `session import ${exportedCompact} --session=verify-imported`
+    );
+    check(
+      'session import creates a target session from exported JSON',
+      imported.ok &&
+        imported.data?.session === 'verify-imported' &&
+        imported.data?.imported === 4,
+      imported.output
+    );
+    const importedShow = await command('memory show verify-imported');
+    check(
+      'imported session keeps message contents and title',
+      importedShow.ok &&
+        importedShow.data?.messages?.length === 4 &&
+        importedShow.data?.messages[0]?.content === 'สวัสดี' &&
+        importedShow.data?.title === 'My Chat',
+      importedShow.output.split('\n')[0]
+    );
+    const uiImportJson = JSON.stringify({
+      session: 'verify-ui-import',
+      exported_at: new Date().toISOString(),
+      messages: [
+        { id: 'u1', role: 'user', content: 'from ui export' },
+        { id: 'a1', role: 'assistant', content: 'ui answer', ok: true }
+      ]
+    });
+    const uiImport = await command(`session import ${uiImportJson}`);
+    check(
+      'session import accepts the UI export format',
+      uiImport.ok &&
+        uiImport.data?.session === 'verify-ui-import' &&
+        uiImport.data?.imported === 2,
+      uiImport.output
+    );
+    const uiDuplicate = await command(`session import ${uiImportJson}`);
+    check(
+      'session import rejects existing sessions without --replace',
+      !uiDuplicate.ok && /already exists/.test(uiDuplicate.output),
+      uiDuplicate.output
+    );
+    const uiReplaceJson = JSON.stringify({
+      session: 'verify-ui-import',
+      messages: [{ role: 'user', content: 'replaced only' }]
+    });
+    const uiReplaced = await command(`session import ${uiReplaceJson} --replace`);
+    const uiReplacedShow = await command('memory show verify-ui-import');
+    check(
+      'session import --replace overwrites the target session',
+      uiReplaced.ok &&
+        uiReplaced.data?.imported === 1 &&
+        uiReplacedShow.data?.messages?.length === 1 &&
+        uiReplacedShow.data?.messages[0]?.content === 'replaced only',
+      uiReplaced.output
+    );
+    const badImportJson = await command('session import notjson');
+    check(
+      'session import rejects invalid JSON',
+      !badImportJson.ok && /not valid JSON/.test(badImportJson.output),
+      badImportJson.output
+    );
+    const badImportRole = await command(
+      'session import {"session":"badrole","messages":[{"role":"robot","content":"x"}]}'
+    );
+    check(
+      'session import rejects unknown roles before writing',
+      !badImportRole.ok && /unknown role/.test(badImportRole.output),
+      badImportRole.output
+    );
+    const badImportId = await command(
+      'session import {"session":"bad/id","messages":[{"role":"user","content":"x"}]}'
+    );
+    check(
+      'session import rejects invalid session ids',
+      !badImportId.ok && /invalid session id/.test(badImportId.output),
+      badImportId.output
+    );
+
     // Files backend: real list/read/write confined to a workspace root.
     const workspaceWrite = await command(
       `run files.write ${JSON.stringify(JSON.stringify({ root: dataDir, path: 'notes/verify.txt', content: 'hello files' }))}`

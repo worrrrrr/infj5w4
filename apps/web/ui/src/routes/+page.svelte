@@ -1298,6 +1298,11 @@
 							onfork={() => void forkCurrentSession()}
 							ontogglearchive={toggleArchiveCurrent}
 							onclear={() => void clearCurrentSession()}
+							onimported={async (sessionId) => {
+								chatSession = sessionId;
+								chatHistoryLoaded = false;
+								await loadChatHistory();
+							}}
 						/>
 					</TabsPanel>
 

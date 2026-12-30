@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use wor_command::{
     Command, CommandContext, CommandResponse, CommandRunner, CommandSpec, format_help, parse_input,
 };
+use wor_context::MessageRole;
 use wor_model::{Capability, Permission, Principal, Role, Task, TaskRequest, TaskStatus};
 
 fn builtin_specs() -> Vec<CommandSpec> {
@@ -112,6 +113,11 @@ fn builtin_specs() -> Vec<CommandSpec> {
             "plugin",
             "plugin <list|show|enable|disable|install|remove> ...",
             "Manage command-alias plugins (manifests with commands mapping)",
+        ),
+        CommandSpec::new(
+            "session",
+            "session <export|import> ...",
+            "Export a session as JSON or import a session JSON (with --session and --replace)",
         ),
         CommandSpec::new("whoami", "whoami", "Show the current principal"),
     ]
@@ -275,6 +281,7 @@ impl CommandRunner for Core {
             "worktree" => self.cmd_worktree(ctx, command),
             "skills" => self.cmd_skills(ctx, command),
             "plugin" => self.cmd_plugin(ctx, command),
+            "session" => self.cmd_session(ctx, command),
             "whoami" => self.cmd_whoami(ctx),
             other => {
                 let extensions = lock_rw(&self.inner.extensions).clone();
@@ -1957,6 +1964,175 @@ impl Core {
             }
             other => CommandResponse::err(format!(
                 "unknown plugin action '{other}'. usage: plugin <list|show|enable|disable|install|remove> ..."
+            )),
+        }
+    }
+
+    fn cmd_session(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        let sub = command.arg(0).unwrap_or("export");
+        match sub {
+            "export" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let Some(id) = command.arg(1) else {
+                    return missing_arg("session export <session>");
+                };
+                match self.context().session(id) {
+                    Some(session) => {
+                        let data = to_value(&session);
+                        let text = serde_json::to_string_pretty(&session)
+                            .unwrap_or_else(|_| data.to_string());
+                        CommandResponse::ok_data(text, data)
+                    }
+                    None => CommandResponse::err(format!("session '{id}' not found")),
+                }
+            }
+            "import" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                if command.args.len() < 2 {
+                    return missing_arg("session import <json> [--session=target] [--replace]");
+                }
+                let raw = command.args[1..].join(" ");
+                let value: Value = match serde_json::from_str(&raw) {
+                    Ok(value) => value,
+                    Err(err) => {
+                        return CommandResponse::err(format!(
+                            "import JSON is not valid JSON: {err}"
+                        ));
+                    }
+                };
+                let Some(root) = value.as_object() else {
+                    return CommandResponse::err("import JSON must be an object");
+                };
+                // Accept: {"session": {id,title,messages}}, our UI export
+                // {"session":"name","messages":[...]}, or {id,title,messages}.
+                let (source_id, title, messages_value) =
+                    if let Some(inner) = root.get("session").and_then(Value::as_object) {
+                        (
+                            inner.get("id").and_then(Value::as_str).map(str::to_string),
+                            inner
+                                .get("title")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            inner.get("messages"),
+                        )
+                    } else if let Some(name) = root.get("session").and_then(Value::as_str) {
+                        (
+                            Some(name.to_string()),
+                            root.get("title")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            root.get("messages"),
+                        )
+                    } else {
+                        (
+                            root.get("id").and_then(Value::as_str).map(str::to_string),
+                            root.get("title")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            root.get("messages"),
+                        )
+                    };
+                let target = command
+                    .flag("session")
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+                    .or(source_id)
+                    .unwrap_or_default();
+                let target = target.trim().to_string();
+                let valid_id = !target.is_empty()
+                    && target.len() <= 64
+                    && target.chars().all(|ch| {
+                        ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.'
+                    });
+                if !valid_id {
+                    return CommandResponse::err(format!(
+                        "invalid session id '{target}': use 1-64 letters, digits, '-', '_' or '.' (or pass --session=name)"
+                    ));
+                }
+                let Some(items) = messages_value.and_then(Value::as_array) else {
+                    return CommandResponse::err("import JSON must contain a 'messages' array");
+                };
+                if items.is_empty() {
+                    return CommandResponse::err("import JSON contains no messages");
+                }
+                let mut parsed = Vec::with_capacity(items.len());
+                for (index, item) in items.iter().enumerate() {
+                    let Some(object) = item.as_object() else {
+                        return CommandResponse::err(format!(
+                            "message {index} must be a JSON object"
+                        ));
+                    };
+                    let role_raw = object.get("role").and_then(Value::as_str).unwrap_or("");
+                    let role = match role_raw.trim().to_ascii_lowercase().as_str() {
+                        "user" => MessageRole::User,
+                        "assistant" => MessageRole::Assistant,
+                        "system" => MessageRole::System,
+                        "tool" => MessageRole::Tool,
+                        other => {
+                            return CommandResponse::err(format!(
+                                "message {index} has unknown role '{other}' (expected user, assistant, system or tool)"
+                            ));
+                        }
+                    };
+                    let Some(content) = object.get("content").and_then(Value::as_str) else {
+                        return CommandResponse::err(format!(
+                            "message {index} needs a string field 'content'"
+                        ));
+                    };
+                    let metadata = object.get("metadata").cloned().filter(|v| !v.is_null());
+                    parsed.push((role, content.to_string(), metadata));
+                }
+                let replace = command.flag_bool("replace");
+                if self.context().session(&target).is_some() && !replace {
+                    return CommandResponse::err(format!(
+                        "session '{target}' already exists (use --replace to overwrite)"
+                    ));
+                }
+                if replace {
+                    let _ = self.context().clear_session(&target);
+                }
+                let count = parsed.len();
+                for (role, content, metadata) in parsed {
+                    if let Err(err) = self
+                        .context()
+                        .append_with_metadata(&target, role, content, metadata)
+                    {
+                        return CommandResponse::err(format!(
+                            "failed to import message into '{target}': {err}"
+                        ));
+                    }
+                }
+                if let Some(title) = title.as_deref().map(str::trim).filter(|t| !t.is_empty())
+                    && let Err(err) = self.context().set_title(&target, title)
+                {
+                    return CommandResponse::err(format!("failed to set session title: {err}"));
+                }
+                self.publish_event(
+                    wor_event::EventKind::MemoryUpdated,
+                    json!({
+                        "action": "import",
+                        "session": target,
+                        "imported": count,
+                        "replaced": replace,
+                    }),
+                );
+                CommandResponse::ok_data(
+                    format!("imported {count} message(s) into session '{target}'"),
+                    json!({
+                        "session": target,
+                        "imported": count,
+                        "title": title,
+                        "replaced": replace,
+                    }),
+                )
+            }
+            other => CommandResponse::err(format!(
+                "unknown session action '{other}'. usage: session <export|import> ..."
             )),
         }
     }
