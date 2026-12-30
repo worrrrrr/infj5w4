@@ -1937,6 +1937,13 @@ select.panel-input {
 	overflow-wrap: anywhere;
 }
 
+.team-goals {
+	resize: vertical;
+	min-height: 62px;
+	font-family: var(--mono);
+	line-height: 1.5;
+}
+
 .subagent-summary {
 	margin: 0;
 	padding: 5px 7px;

@@ -155,6 +155,27 @@ export type SubagentRecord = {
 	error?: string | null;
 };
 
+export type TeamMember = {
+	subagent_id?: string;
+	goal: string;
+	ok: boolean;
+	status: string;
+	steps: number;
+	summary: string;
+};
+
+export type TeamRecord = {
+	id: string;
+	parent_session: string;
+	goals: string[];
+	members: TeamMember[];
+	status: 'completed' | 'partial' | 'failed';
+	ok: boolean;
+	summary: string;
+	created_at_ms: number;
+	finished_at_ms: number;
+};
+
 export type ScheduleItem = {
 	name: string;
 	command: string;

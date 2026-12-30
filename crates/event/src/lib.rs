@@ -47,6 +47,9 @@ pub enum EventKind {
     SubagentStarted,
     SubagentCompleted,
     SubagentFailed,
+    TeamStarted,
+    TeamCompleted,
+    TeamFailed,
 }
 
 impl EventKind {
@@ -83,6 +86,9 @@ impl EventKind {
             EventKind::SubagentStarted => "subagent_started",
             EventKind::SubagentCompleted => "subagent_completed",
             EventKind::SubagentFailed => "subagent_failed",
+            EventKind::TeamStarted => "team_started",
+            EventKind::TeamCompleted => "team_completed",
+            EventKind::TeamFailed => "team_failed",
         }
     }
 }

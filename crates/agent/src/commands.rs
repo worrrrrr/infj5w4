@@ -193,6 +193,103 @@ impl AgentCommands {
         }
     }
 
+    fn team(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        let sub = command.arg(0).unwrap_or("list");
+        match sub {
+            "spawn" => {
+                if !ctx.principal.can(Permission::Execute) {
+                    return CommandResponse::err(format!(
+                        "permission denied: 'team' requires the 'execute' permission (principal '{}' has role '{}')",
+                        ctx.principal.name, ctx.principal.role
+                    ));
+                }
+                let raw = command.args[1..].join(" ");
+                let goals: Vec<String> = raw
+                    .split(";;")
+                    .map(|goal| goal.trim().to_string())
+                    .filter(|goal| !goal.is_empty())
+                    .collect();
+                if goals.is_empty() {
+                    return CommandResponse::err(
+                        "missing goals. usage: team spawn <goal> ;; <goal> [--session=parent]",
+                    );
+                }
+                let parent = command
+                    .flag("session")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(DEFAULT_SESSION);
+                match self.runtime.run_team(&goals, parent) {
+                    Ok(record) => {
+                        let data = to_value(&record);
+                        if record.ok {
+                            CommandResponse::ok_data(record.summary.clone(), data)
+                        } else {
+                            CommandResponse::err_data(record.summary.clone(), data)
+                        }
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "list" => {
+                if !ctx.principal.can(Permission::Read) {
+                    return CommandResponse::err(format!(
+                        "permission denied: 'team' requires the 'read' permission (principal '{}' has role '{}')",
+                        ctx.principal.name, ctx.principal.role
+                    ));
+                }
+                match self.runtime.list_teams() {
+                    Ok(list) => {
+                        let text = if list.is_empty() {
+                            "no teams".to_string()
+                        } else {
+                            let mut text = format!(
+                                "{:<16} {:<10} {:<8} {:<18} {}",
+                                "ID", "STATUS", "MEMBERS", "PARENT", "GOALS"
+                            );
+                            for item in &list {
+                                text.push_str(&format!(
+                                    "\n{:<16} {:<10} {:<8} {:<18} {}",
+                                    item.id,
+                                    item.status,
+                                    item.members.len(),
+                                    item.parent_session,
+                                    item.goals.join(" ;; ")
+                                ));
+                            }
+                            text
+                        };
+                        CommandResponse::ok_data(text, to_value(&list))
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "show" => {
+                if !ctx.principal.can(Permission::Read) {
+                    return CommandResponse::err(format!(
+                        "permission denied: 'team' requires the 'read' permission (principal '{}' has role '{}')",
+                        ctx.principal.name, ctx.principal.role
+                    ));
+                }
+                let Some(id) = command.arg(1) else {
+                    return CommandResponse::err("missing id. usage: team show <id>");
+                };
+                match self.runtime.list_teams() {
+                    Ok(list) => match list.into_iter().find(|item| item.id == id) {
+                        Some(record) => {
+                            CommandResponse::ok_data(record.summary.clone(), to_value(&record))
+                        }
+                        None => CommandResponse::err(format!("team '{id}' not found")),
+                    },
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            other => CommandResponse::err(format!(
+                "unknown team action '{other}'. usage: team <spawn|list|show> ..."
+            )),
+        }
+    }
+
     fn models(&self, ctx: &CommandContext, _command: &Command) -> CommandResponse {
         if !ctx.principal.can(Permission::Read) {
             return CommandResponse::err(format!(
@@ -373,6 +470,11 @@ impl CommandExtension for AgentCommands {
                 "subagent <spawn|list|show> ...",
                 "Run a goal in an isolated child session (subagent) and inspect results",
             ),
+            CommandSpec::new(
+                "team",
+                "team <spawn|list|show> ...",
+                "Run multiple subagents as a team (goals separated by ';;') and aggregate results",
+            ),
         ]
     }
 
@@ -385,6 +487,7 @@ impl CommandExtension for AgentCommands {
             "chat" => Some(self.chat(ctx, command)),
             "models" => Some(self.models(ctx, command)),
             "subagent" => Some(self.subagent(ctx, command)),
+            "team" => Some(self.team(ctx, command)),
             _ => None,
         }
     }

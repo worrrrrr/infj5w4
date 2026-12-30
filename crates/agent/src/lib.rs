@@ -12,6 +12,7 @@ pub mod llm;
 mod planner;
 mod runtime;
 pub mod subagent;
+pub mod team;
 
 pub use commands::{AgentCommands, DEFAULT_SESSION};
 pub use llm::{ChatOptions, TokenUsage};
@@ -20,6 +21,7 @@ pub use planner::{
 };
 pub use runtime::{AgentError, AgentRuntime, ChatReport, ModelReport, RunReport, StepResult};
 pub use subagent::SubagentRecord;
+pub use team::{TeamMember, TeamRecord};
 
 use std::sync::Arc;
 use wor_core::Core;

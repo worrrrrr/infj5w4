@@ -580,6 +580,28 @@ async function runUiTests(desktopUrl) {
       String(subagentInfo || '').split('\n')[0]
     );
 
+    // 2e. Agent team: two goals in one team run, aggregated summary.
+    await fill('[aria-label="Team goals"]', 'calculate 2 + 2\ncalculate 3 * 3');
+    await sleep(120);
+    await click('[aria-label="Run team"]');
+    const teamInfo = await waitFor(
+      `(() => {
+        const item = document.querySelector('.team-item');
+        if (!item) return false;
+        const text = item.innerText;
+        return text.includes('completed') && text.includes('succeeded: 4') && text.includes('succeeded: 9')
+          ? text.slice(0, 180)
+          : false;
+      })()`,
+      'team aggregated result',
+      15000
+    );
+    check(
+      'headless UI: agent team runs members and aggregates results (4 + 9)',
+      typeof teamInfo === 'string' && teamInfo.includes('2/2 members succeeded'),
+      String(teamInfo || '').split('\n')[0]
+    );
+
     // 3. Automations tab: add a 1s recurring schedule, wait for ticker output, remove it.
     await clickByText('.context-panel', '[role="tab"]', 'Automations');
     await waitFor(`Boolean(document.querySelector('[aria-label="Automation name"]'))`, 'Automations tab');

@@ -198,6 +198,115 @@ impl AgentRuntime {
         Ok(crate::subagent::load(core.as_ref()))
     }
 
+    /// Run an agent team: one subagent per goal (sequentially), aggregating
+    /// member outcomes into a persisted [`TeamRecord`]. A failing member does
+    /// not stop the remaining members.
+    pub fn run_team(
+        &self,
+        goals: &[String],
+        parent_session: &str,
+    ) -> Result<crate::team::TeamRecord, AgentError> {
+        let goals: Vec<String> = goals
+            .iter()
+            .map(|goal| goal.trim().to_string())
+            .filter(|goal| !goal.is_empty())
+            .collect();
+        if goals.is_empty() {
+            return Err(AgentError::Planning(
+                "team needs at least one goal".to_string(),
+            ));
+        }
+        let core = self.core()?;
+        let id = crate::team::new_id();
+        let created_at_ms = wor_model::now_ms();
+        core.publish_event(
+            wor_event::EventKind::TeamStarted,
+            json!({
+                "id": id,
+                "parent_session": parent_session,
+                "goals": goals,
+            }),
+        );
+        let mut members = Vec::with_capacity(goals.len());
+        for goal in &goals {
+            match self.run_subagent(goal, parent_session) {
+                Ok(record) => members.push(crate::team::TeamMember {
+                    subagent_id: record.id,
+                    goal: goal.clone(),
+                    ok: record.ok,
+                    status: record.status,
+                    steps: record.steps,
+                    summary: record.summary,
+                }),
+                Err(err) => members.push(crate::team::TeamMember {
+                    subagent_id: String::new(),
+                    goal: goal.clone(),
+                    ok: false,
+                    status: "failed".to_string(),
+                    steps: 0,
+                    summary: format!("error: {err}"),
+                }),
+            }
+        }
+        let total = members.len();
+        let succeeded = members.iter().filter(|member| member.ok).count();
+        let ok = succeeded == total;
+        let status = if ok {
+            "completed"
+        } else if succeeded > 0 {
+            "partial"
+        } else {
+            "failed"
+        };
+        let mut lines = vec![format!(
+            "Team {id}: {succeeded}/{total} members succeeded ({status})"
+        )];
+        for (index, member) in members.iter().enumerate() {
+            // Prefer the line that carries the outcome (e.g. "math.evaluate -
+            // succeeded: 4"); fall back to the first line for planning errors.
+            let detail = member
+                .summary
+                .lines()
+                .find(|line| line.contains("succeeded") || line.contains("failed"))
+                .or_else(|| member.summary.lines().next())
+                .unwrap_or("");
+            lines.push(format!("{}. {} - {}", index + 1, member.goal, detail));
+        }
+        let record = crate::team::TeamRecord {
+            id: id.clone(),
+            parent_session: parent_session.to_string(),
+            goals,
+            members,
+            status: status.to_string(),
+            ok,
+            summary: lines.join("\n"),
+            created_at_ms,
+            finished_at_ms: wor_model::now_ms(),
+        };
+        crate::team::append(&core, &record);
+        core.publish_event(
+            if record.ok {
+                wor_event::EventKind::TeamCompleted
+            } else {
+                wor_event::EventKind::TeamFailed
+            },
+            json!({
+                "id": record.id,
+                "parent_session": record.parent_session,
+                "status": record.status,
+                "members": record.members.len(),
+                "succeeded": succeeded,
+            }),
+        );
+        Ok(record)
+    }
+
+    /// All persisted team records (oldest first).
+    pub fn list_teams(&self) -> Result<Vec<crate::team::TeamRecord>, AgentError> {
+        let core = self.core()?;
+        Ok(crate::team::load(core.as_ref()))
+    }
+
     fn pending_map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Plan>> {
         self.pending
             .lock()

@@ -977,3 +977,75 @@ fn subagents_run_in_isolated_sessions_and_inherit_permissions() {
     assert_eq!(records[0].id, child);
     assert_eq!(records[1].status, "failed");
 }
+
+#[test]
+fn agent_teams_run_members_and_aggregate_results() {
+    let (core, _agent, _dir) = setup();
+    let team = run_line(
+        &core,
+        "team spawn calculate 2+2 ;; calculate 3*3 --session=parent-team",
+    );
+    assert!(team.ok, "{}", team.output);
+    assert_eq!(team.data["status"], "completed");
+    assert_eq!(team.data["ok"], true);
+    let members = team.data["members"].as_array().unwrap();
+    assert_eq!(members.len(), 2);
+    assert_eq!(members[0]["ok"], true);
+    assert!(
+        members[0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("succeeded: 4")
+    );
+    assert!(
+        members[1]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("succeeded: 9")
+    );
+    assert_ne!(members[0]["subagent_id"], members[1]["subagent_id"]);
+    let child = members[0]["subagent_id"].as_str().unwrap();
+    assert!(run_line(&core, &format!("subagent show {child}")).ok);
+    let team_id = team.data["id"].as_str().unwrap().to_string();
+
+    let list = run_line(&core, "team list");
+    assert!(list.ok, "{}", list.output);
+    assert_eq!(list.data.as_array().unwrap().len(), 1);
+    let show = run_line(&core, &format!("team show {team_id}"));
+    assert!(show.ok, "{}", show.output);
+    assert_eq!(show.data["members"].as_array().unwrap().len(), 2);
+
+    // Partial failure: one good member, one unresolved goal.
+    let partial = run_line(
+        &core,
+        "team spawn calculate 5+5 ;; blah nonsense --session=parent-team",
+    );
+    assert!(!partial.ok, "{}", partial.output);
+    assert_eq!(partial.data["status"], "partial");
+    assert_eq!(partial.data["ok"], false);
+    assert_eq!(partial.data["members"][0]["ok"], true);
+    assert_eq!(partial.data["members"][1]["ok"], false);
+
+    // Members inherit the parent's permission preset.
+    core.set_session_permission("parent-team-ro", "read_only")
+        .unwrap();
+    let blocked = run_line(
+        &core,
+        "team spawn run echo a ;; run echo b --session=parent-team-ro",
+    );
+    assert!(!blocked.ok, "{}", blocked.output);
+    assert_eq!(blocked.data["status"], "failed");
+    assert!(!run_line(&core, "team show team-missing").ok);
+    assert!(!run_line(&core, "team spawn --session=parent-team").ok);
+
+    let events = run_line(&core, "events --limit=70");
+    assert!(events.output.contains("team_started"), "{}", events.output);
+    assert!(
+        events.output.contains("team_completed"),
+        "{}",
+        events.output
+    );
+    assert!(events.output.contains("team_failed"), "{}", events.output);
+    let fresh = wor_agent::AgentRuntime::new(&core);
+    assert_eq!(fresh.list_teams().unwrap().len(), 3);
+}

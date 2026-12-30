@@ -522,6 +522,58 @@ async function main() {
       subMissing.output
     );
 
+    // Agent teams: multiple subagents from one parent, aggregated results.
+    const teamSpawn = await command(
+      'team spawn calculate 2+2 ;; calculate 3*3 --session=verify-team'
+    );
+    const teamMembers = teamSpawn.data?.members ?? [];
+    check(
+      'team spawn runs members and aggregates completed results',
+      teamSpawn.ok &&
+        teamSpawn.data?.status === 'completed' &&
+        teamSpawn.data?.ok === true &&
+        teamMembers.length === 2 &&
+        teamMembers.every((member) => member.ok === true) &&
+        teamMembers[0].summary.includes('succeeded: 4') &&
+        teamMembers[1].summary.includes('succeeded: 9') &&
+        Boolean(teamMembers[0].subagent_id) &&
+        teamMembers[0].subagent_id !== teamMembers[1].subagent_id,
+      `${teamSpawn.data?.id} ${teamSpawn.data?.status} members=${teamMembers.length}`
+    );
+    const teamId = teamSpawn.data?.id;
+    const teamList = await command('team list');
+    check(
+      'team list includes the team with its members',
+      teamList.ok &&
+        teamList.data?.some((item) => item.id === teamId && item.members?.length === 2),
+      teamList.output
+    );
+    const teamShow = await command(`team show ${teamId}`);
+    check(
+      'team show returns aggregated members',
+      teamShow.ok &&
+        teamShow.data?.members?.length === 2 &&
+        String(teamShow.data?.summary).includes('2/2 members succeeded'),
+      teamShow.output.split('\n')[0]
+    );
+    const teamPartial = await command(
+      'team spawn calculate 5+5 ;; blah nonsense --session=verify-team'
+    );
+    check(
+      'team with one failing member reports partial and keeps good results',
+      !teamPartial.ok &&
+        teamPartial.data?.status === 'partial' &&
+        teamPartial.data?.members?.[0]?.ok === true &&
+        teamPartial.data?.members?.[1]?.ok === false,
+      `${teamPartial.data?.id} ${teamPartial.data?.status}`
+    );
+    const teamMissing = await command('team show team-missing');
+    check(
+      'team show reports missing ids',
+      !teamMissing.ok && /not found/.test(teamMissing.output),
+      teamMissing.output
+    );
+
     const chat = await command('chat สวัสดี --session=verify-chat');
     check(
       'real AI path: chat calls OpenAI-compatible provider and returns token usage',
