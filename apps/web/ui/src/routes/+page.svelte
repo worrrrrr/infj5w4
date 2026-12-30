@@ -102,47 +102,44 @@
 	let readingDateInput: HTMLInputElement | undefined = $state();
 	let readingTimeInput: HTMLInputElement | undefined = $state();
 	let readingCityInput: HTMLInputElement | undefined = $state();
-	let readingAdvanceTimer: ReturnType<typeof setTimeout> | undefined;
-
-	function cancelReadingAdvance(): void {
-		if (readingAdvanceTimer !== undefined) {
-			clearTimeout(readingAdvanceTimer);
-			readingAdvanceTimer = undefined;
-		}
-	}
-
-	function scheduleReadingAdvance(
-		source: HTMLInputElement,
-		value: string,
-		target: HTMLInputElement | undefined
-	): void {
-		cancelReadingAdvance();
-		readingAdvanceTimer = setTimeout(() => {
-			readingAdvanceTimer = undefined;
-			// Only advance if the user stopped editing this field on the same value.
-			if (source.value === value && source.value.length > 0) target?.focus();
-		}, 1000);
-	}
-
-	function onReadingDateInput(event: Event): void {
-		const input = event.currentTarget as HTMLInputElement;
-		cancelReadingAdvance();
-		if (input.value.length === 10) {
-			scheduleReadingAdvance(input, input.value, readingTimeInput);
-		}
-	}
-
-	function onReadingTimeInput(event: Event): void {
-		const input = event.currentTarget as HTMLInputElement;
-		cancelReadingAdvance();
-		if (input.value.length >= 5) {
-			scheduleReadingAdvance(input, input.value, readingCityInput);
-		}
-	}
+	let readingDateDigits = 0;
 
 	function onReadingDateKeydown(event: KeyboardEvent): void {
 		if (event.key === 'Enter') {
 			event.preventDefault();
+			readingTimeInput?.focus();
+			return;
+		}
+		if (/^\d$/.test(event.key)) {
+			readingDateDigits += 1;
+		} else if (event.key === 'Backspace' || event.key === 'Delete') {
+			readingDateDigits = Math.max(0, readingDateDigits - 1);
+		}
+	}
+
+	function onReadingDateInput(event: Event): void {
+		const input = event.currentTarget as HTMLInputElement;
+		// Native date inputs fill partial segments (e.g. year 0001) while the
+		// user is still typing. Advance only after 8 date digits were entered.
+		if (
+			readingDateDigits >= 8 &&
+			input.value.length === 10 &&
+			input.validity.valid
+		) {
+			readingDateDigits = 0;
+			readingTimeInput?.focus();
+		}
+	}
+
+	function onReadingDateChange(): void {
+		// Native date inputs also fire change mid-typing when a partial date
+		// becomes temporarily valid (e.g. year 0001), so only treat it as a
+		// committed picker selection when no date digits are being typed.
+		if (
+			readingDateDigits === 0 &&
+			readingDateInput?.value.length === 10 &&
+			readingDateInput.validity.valid
+		) {
 			readingTimeInput?.focus();
 		}
 	}
@@ -587,7 +584,9 @@
 							bind:this={readingDateInput}
 							bind:value={readingDate}
 							oninput={onReadingDateInput}
+							onchange={onReadingDateChange}
 							onkeydown={onReadingDateKeydown}
+							onfocus={() => (readingDateDigits = 0)}
 							style="width: 160px"
 						/>
 						<label for="reading-time" class="muted small">เวลาเกิด</label>
@@ -596,7 +595,6 @@
 							type="time"
 							bind:this={readingTimeInput}
 							bind:value={readingTime}
-							oninput={onReadingTimeInput}
 							onkeydown={onReadingTimeKeydown}
 							style="width: 120px"
 						/>
