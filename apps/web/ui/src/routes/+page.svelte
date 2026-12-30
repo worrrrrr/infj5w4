@@ -145,6 +145,13 @@
 	let chatHistoryLoaded = $state(false);
 	let copiedMessageId = $state<string | null>(null);
 	let chatListEl: HTMLDivElement | undefined = $state();
+	type SessionSummary = {
+		id: string;
+		title?: string | null;
+		message_count: number;
+		updated_at_ms: number;
+	};
+	let chatSessions = $state<SessionSummary[]>([]);
 
 	let currentTabLabel = $derived(TABS.find((item) => item.id === tab)?.label ?? 'Workspace');
 	let currentTabIcon = $derived(TAB_ICONS[tab]);
@@ -335,6 +342,24 @@
 		chatListEl?.scrollTo({ top: chatListEl.scrollHeight, behavior: 'smooth' });
 	}
 
+	async function loadSessions(): Promise<void> {
+		try {
+			const response = await executeCommand('memory sessions');
+			if (response.ok && Array.isArray(response.data)) {
+				chatSessions = response.data as SessionSummary[];
+			}
+		} catch {
+			// Session list is supplementary; keep the current workspace usable.
+		}
+	}
+
+	function selectSession(sessionId: string): void {
+		if (!sessionId || sessionId === chatSession) return;
+		chatSession = sessionId;
+		chatHistoryLoaded = false;
+		void loadChatHistory();
+	}
+
 	async function loadChatHistory(): Promise<void> {
 		chatError = null;
 		const session = chatSession.trim() || 'web';
@@ -358,6 +383,7 @@
 		} finally {
 			chatHistoryLoaded = true;
 			void scrollChatToBottom();
+			void loadSessions();
 		}
 	}
 
@@ -400,6 +426,7 @@
 		} finally {
 			chatBusy = false;
 			void scrollChatToBottom();
+			void loadSessions();
 		}
 	}
 
@@ -506,6 +533,7 @@
 		tokenActive = loadToken().length > 0;
 		void refreshAll();
 		void loadChatHistory();
+		void loadSessions();
 		const timer = window.setInterval(() => {
 			if (document.visibilityState === 'visible' && !commandBusy && !chatBusy && !readingBusy) {
 				void refreshAll(true);
@@ -1437,6 +1465,20 @@
 						/>
 						<button type="button" class="panel-btn" onclick={newChat}>New</button>
 					</div>
+					{#if chatSessions.length > 0}
+						<div class="session-list" aria-label="Recent sessions">
+							{#each chatSessions as session (session.id)}
+								<button
+									type="button"
+									class={{ 'session-item': true, active: session.id === chatSession }}
+									onclick={() => selectSession(session.id)}
+								>
+									<span class="session-name">{session.title || session.id}</span>
+									<span class="session-meta">{session.message_count}</span>
+								</button>
+							{/each}
+						</div>
+					{/if}
 					<div class="panel-links">
 						<button type="button" onclick={() => (tab = 'reading')}>ดูดวง / Reading</button>
 						<button type="button" onclick={() => (tab = 'command')}>Command line</button>

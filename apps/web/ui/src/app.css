@@ -1135,6 +1135,60 @@ ul.plain li {
 	white-space: nowrap;
 }
 
+.session-list {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin-top: 9px;
+	max-height: 190px;
+	overflow-y: auto;
+	padding-right: 2px;
+}
+
+.session-item {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	width: 100%;
+	text-align: left;
+	padding: 6px 9px;
+	border-radius: 8px;
+	border: 1px solid transparent;
+	background: rgba(148, 163, 184, 0.05);
+	color: var(--text-muted);
+	font-size: 12px;
+}
+
+.session-item:hover {
+	color: var(--text);
+	background: rgba(148, 163, 184, 0.1);
+	border-color: rgba(148, 163, 184, 0.14);
+}
+
+.session-item.active {
+	color: #dbeafe;
+	background: rgba(79, 140, 255, 0.16);
+	border-color: rgba(110, 168, 255, 0.35);
+}
+
+.session-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-weight: 600;
+}
+
+.session-meta {
+	flex: none;
+	min-width: 20px;
+	padding: 1px 6px;
+	border-radius: 999px;
+	text-align: center;
+	font-size: 10px;
+	background: rgba(148, 163, 184, 0.12);
+}
+
 .panel-links {
 	display: flex;
 	flex-wrap: wrap;
