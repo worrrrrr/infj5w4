@@ -131,16 +131,19 @@ cargo run -p wor-desktop --bin wor-desktop -- --check --json
 | `astro.reading` | `embedded.astro` | same as `astro.bazi` (accepts all options) | Combined detailed reading of BaZi, Vedic, Western and Human Design with structured charts plus Thai interpretation sections; also exposed as the **ดูดวง / Reading** tab in the web UI and desktop app |
 | `shell.exec` | `embedded.shell` | `{"command": "..."}` | Runs a shell command with captured stdout/stderr |
 
-Detailed reading inputs accept ISO datetimes with a UTC offset (for example `1990-05-15T14:30:00+07:00`). If `latitude`/`longitude` are omitted, 0°/0° is assumed and the output marks `location.assumed = true`. The astronomy engine is low-precision (Sun/Moon/planets from standard truncated series; approximate Lahiri ayanamsa and mean lunar node), suitable for chart exploration rather than precision ephemerides.
+Detailed reading inputs are simple: pass `date` (`YYYY-MM-DD`), `time` (`HH:MM`) and `city` (a Thai province or major world city). The built-in lookup covers all 77 Thai provinces plus major cities worldwide with approximate coordinates and IANA time zones (DST-aware via `chrono-tz`). You can still pass explicit ISO datetimes with UTC offsets and `latitude`/`longitude` for full control, or `timezone` / `utc_offset_minutes` to override the city timezone. If no location can be resolved, 0°/0° is assumed and `location.assumed = true`.
+
+The astronomy engine is low-precision (Sun/Moon/planets from standard truncated series; approximate Lahiri ayanamsa and mean lunar node), suitable for chart exploration rather than precision ephemerides.
 
 Example detailed readings:
 
 ```sh
+wor --json run astro.reading '{"date":"1992-08-08","time":"16:49","city":"ยะลา","gender":"male"}'
+wor --json run astro.reading '{"date":"1990-05-15","time":"14:30","city":"Tokyo"}'
 wor --json run astro.bazi '{"date":"1990-05-15T14:30:00+07:00","gender":"male","latitude":13.75,"longitude":100.5}'
-wor --json run astro.vedic '{"date":"1990-05-15T14:30:00+07:00","latitude":13.75,"longitude":100.5}'
-wor --json run astro.western '{"date":"1990-05-15T14:30:00+07:00","latitude":13.75,"longitude":100.5}'
+wor --json run astro.vedic '{"date":"1990-05-15","time":"14:30","city":"Bangkok"}'
+wor --json run astro.western '{"date":"1990-05-15","time":"14:30","city":"London"}'
 wor --json run astro.humandesign '{"date":"1990-05-15T14:30:00+07:00","latitude":13.75,"longitude":100.5}'
-wor --json run astro.reading '{"date":"1990-05-15T14:30:00+07:00","gender":"male","latitude":13.75,"longitude":100.5}'
 ```
 
 `astro.reading` (ไม่ใส่ `--json`) จะพิมพ์คำทำนายภาษาไทยแบบอ่านง่าย ส่วน `--json` จะได้ทั้ง 4 charts และ interpretation sections แบบเต็ม

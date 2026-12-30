@@ -16,6 +16,7 @@
 //! as `+07:00`; when no location is supplied, 0°/0° is assumed.
 
 pub mod bazi;
+pub mod cities;
 pub mod engine;
 pub mod humandesign;
 pub mod reading;
@@ -24,8 +25,8 @@ pub mod western;
 
 use engine::{
     BirthMoment, MoonPhase, PlanetPosition, ZodiacPosition, element_of, modality_of, moon_phase,
-    moon_position, parse_birth_moment, parse_moment, planet_positions, round2, round4,
-    sun_longitude, zodiac_position,
+    moon_position, parse_birth_moment, parse_birth_moment_text, parse_moment, planet_positions,
+    round2, round4, sun_longitude, zodiac_position,
 };
 use serde_json::{Value, json};
 use wor_interface::{Backend, BackendError};
@@ -139,14 +140,18 @@ impl Backend for AstroBackend {
             }
             .map_err(BackendError::invalid_input)?;
             let mut value = value;
-            if reading.location_assumed
-                && matches!(
-                    capability,
-                    CAP_VEDIC | CAP_WESTERN | CAP_HUMANDESIGN | CAP_READING
-                )
-                && let Some(location) = value.get_mut("location").and_then(Value::as_object_mut)
-            {
-                location.insert("assumed".into(), Value::Bool(true));
+            if let Some(location) = value.get_mut("location").and_then(Value::as_object_mut) {
+                if let Some(city) = &reading.city {
+                    location.insert("city".into(), Value::String(city.clone()));
+                }
+                if reading.location_assumed
+                    && matches!(
+                        capability,
+                        CAP_VEDIC | CAP_WESTERN | CAP_HUMANDESIGN | CAP_READING
+                    )
+                {
+                    location.insert("assumed".into(), Value::Bool(true));
+                }
             }
             return Ok(value);
         }
@@ -260,6 +265,7 @@ struct ReadingInput {
     longitude: f64,
     longitude_opt: Option<f64>,
     location_assumed: bool,
+    city: Option<String>,
 }
 
 fn date_arg(input: &Value) -> Result<Option<&str>, BackendError> {
@@ -298,8 +304,73 @@ fn coordinate(
     }
 }
 
+fn has_time_part(text: &str) -> bool {
+    text.find(['T', 't', ' ']).is_some()
+}
+
+fn has_explicit_offset(text: &str) -> bool {
+    match text.find(['T', 't', ' ']) {
+        Some(index) => {
+            let time = &text[index + 1..];
+            time.ends_with('Z') || time.ends_with('z') || time.contains('+') || time.contains('-')
+        }
+        None => text.ends_with('Z') || text.ends_with('z'),
+    }
+}
+
+fn timezone_offset_for_text(timezone: &str, local_text: &str) -> Result<f64, BackendError> {
+    let base = parse_birth_moment_text(local_text).map_err(BackendError::invalid_input)?;
+    let tz: chrono_tz::Tz = timezone.parse().map_err(|_| {
+        BackendError::invalid_input(format!(
+            "unknown timezone '{timezone}': expected an IANA name like Asia/Bangkok or America/New_York"
+        ))
+    })?;
+    let date =
+        chrono::NaiveDate::from_ymd_opt(base.year, base.month, base.day).ok_or_else(|| {
+            BackendError::invalid_input(format!("invalid local date in '{local_text}'"))
+        })?;
+    let naive = date
+        .and_hms_opt(base.hour, base.minute, base.second)
+        .ok_or_else(|| {
+            BackendError::invalid_input(format!("invalid local time in '{local_text}'"))
+        })?;
+    use chrono::{Offset, TimeZone};
+    let offset = tz
+        .offset_from_local_datetime(&naive)
+        .earliest()
+        .or_else(|| tz.offset_from_local_datetime(&naive).latest())
+        .ok_or_else(|| {
+            BackendError::invalid_input(format!(
+                "local time '{local_text}' does not exist in timezone '{timezone}'"
+            ))
+        })?;
+    Ok(offset.fix().local_minus_utc() as f64 / 60.0)
+}
+
+fn optional_string<'a>(input: &'a Value, keys: &[&str]) -> Result<Option<&'a str>, BackendError> {
+    let value = keys.iter().find_map(|key| input.get(*key));
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.as_str())),
+        Some(other) => Err(BackendError::invalid_input(format!(
+            "'{}' must be a string, got {other}",
+            keys[0]
+        ))),
+    }
+}
+
 fn parse_reading_input(date: Option<&str>, input: &Value) -> Result<ReadingInput, BackendError> {
-    let moment = parse_birth_moment(date).map_err(BackendError::invalid_input)?;
+    let city_name = optional_string(input, &["city", "place"])?
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let city = match city_name {
+        Some(raw) => Some(cities::lookup_city(raw).ok_or_else(|| {
+            BackendError::invalid_input(format!(
+                "unknown city '{raw}': use a Thai province or major world city name (e.g. Yala, Bangkok, Tokyo, London, New York), or pass latitude/longitude"
+            ))
+        })?),
+        None => None,
+    };
     let latitude = coordinate(input, &["latitude", "lat"], -90.0, 90.0, "latitude")?;
     let longitude = coordinate(
         input,
@@ -308,13 +379,65 @@ fn parse_reading_input(date: Option<&str>, input: &Value) -> Result<ReadingInput
         180.0,
         "longitude",
     )?;
-    let location_assumed = latitude.is_none() || longitude.is_none();
+    let resolved_latitude = latitude.or(city.map(|city| city.latitude));
+    let resolved_longitude = longitude.or(city.map(|city| city.longitude));
+    let location_assumed = resolved_latitude.is_none() || resolved_longitude.is_none();
+
+    let time = optional_string(input, &["time"])?
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let mut date_text = date
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    if let Some(text) = date_text.as_mut() {
+        if !has_time_part(text)
+            && let Some(time) = time
+        {
+            *text = format!("{text}T{time}");
+        }
+        if !has_time_part(text) {
+            *text = format!("{text}T12:00:00");
+        }
+        if !has_explicit_offset(text) {
+            let offset = if let Some(raw) = input
+                .get("utc_offset_minutes")
+                .or_else(|| input.get("timezone_offset_minutes"))
+            {
+                let number = raw.as_f64().ok_or_else(|| {
+                    BackendError::invalid_input(format!(
+                        "'utc_offset_minutes' must be a number, got {raw}"
+                    ))
+                })?;
+                if !(-14.0 * 60.0..=14.0 * 60.0).contains(&number) {
+                    return Err(BackendError::invalid_input(format!(
+                        "'utc_offset_minutes' must be between -840 and 840, got {number}"
+                    )));
+                }
+                Some(number)
+            } else if let Some(timezone) = optional_string(input, &["timezone"])?
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                Some(timezone_offset_for_text(timezone, text)?)
+            } else if let Some(city) = city {
+                Some(timezone_offset_for_text(city.timezone, text)?)
+            } else {
+                None
+            };
+            if let Some(offset) = offset {
+                text.push_str(&cities::format_offset(offset));
+            }
+        }
+    }
+    let moment = parse_birth_moment(date_text.as_deref()).map_err(BackendError::invalid_input)?;
     Ok(ReadingInput {
         moment,
-        latitude: latitude.unwrap_or(0.0),
-        longitude: longitude.unwrap_or(0.0),
-        longitude_opt: longitude,
+        latitude: resolved_latitude.unwrap_or(0.0),
+        longitude: resolved_longitude.unwrap_or(0.0),
+        longitude_opt: resolved_longitude,
         location_assumed,
+        city: city.map(|city| format!("{}, {}", city.name_en, city.country)),
     })
 }
 
@@ -642,6 +765,62 @@ mod tests {
         assert_eq!(output["charts"]["western"]["system"], "western");
         assert_eq!(output["charts"]["vedic"]["system"], "vedic");
         assert_eq!(output["charts"]["humandesign"]["system"], "humandesign");
+    }
+
+    #[test]
+    fn accepts_simple_birth_date_time_and_city_input() {
+        let backend = AstroBackend::new();
+        let output = backend
+            .execute(&task(
+                CAP_READING,
+                json!({
+                    "date": "1992-08-08",
+                    "time": "16:49",
+                    "city": "ยะลา",
+                    "gender": "male"
+                }),
+            ))
+            .unwrap();
+        assert_eq!(output["utc"], "1992-08-08T09:49:00Z");
+        assert_eq!(output["location"]["city"], "Yala, Thailand");
+        assert_eq!(output["location"]["latitude"], 6.5411);
+        assert_eq!(output["location"]["longitude"], 101.2804);
+
+        // International city with DST: New York in August is UTC-4.
+        let ny = backend
+            .execute(&task(
+                CAP_WESTERN,
+                json!({"date": "1992-08-08", "time": "16:49", "city": "New York"}),
+            ))
+            .unwrap();
+        assert_eq!(ny["utc"], "1992-08-08T20:49:00Z");
+        assert_eq!(ny["location"]["city"], "New York, USA");
+
+        // Thai province aliases and English names resolve too.
+        let bkk = backend
+            .execute(&task(
+                CAP_READING,
+                json!({"date": "1992-08-08 16:49", "city": "จังหวัดยะลา"}),
+            ))
+            .unwrap();
+        assert_eq!(bkk["utc"], "1992-08-08T09:49:00Z");
+        let tokyo = backend
+            .execute(&task(
+                CAP_READING,
+                json!({"date": "1992-08-08", "time": "16:49", "city": "Tokyo"}),
+            ))
+            .unwrap();
+        assert_eq!(tokyo["utc"], "1992-08-08T07:49:00Z");
+        assert_eq!(tokyo["location"]["city"], "Tokyo, Japan");
+
+        let err = backend
+            .execute(&task(
+                CAP_READING,
+                json!({"date": "1992-08-08", "city": "Atlantis"}),
+            ))
+            .unwrap_err();
+        assert_eq!(err.kind, wor_interface::BackendErrorKind::InvalidInput);
+        assert!(err.message.contains("unknown city"));
     }
 
     #[test]

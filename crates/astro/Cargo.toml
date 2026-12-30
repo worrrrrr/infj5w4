@@ -9,3 +9,5 @@ description = "Astrology computation backend for WOR"
 wor-model.workspace = true
 wor-interface.workspace = true
 serde_json.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono-tz = "0.10"

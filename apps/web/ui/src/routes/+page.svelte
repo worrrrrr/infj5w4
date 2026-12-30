@@ -30,6 +30,7 @@
 		type Task,
 		type WorStatus
 	} from '#lib/api.ts';
+	import { CITIES } from '#lib/cities.ts';
 
 	type TabId =
 		| 'overview'
@@ -89,9 +90,9 @@
 	let agentOk = $state(true);
 
 	// Reading / ดูดวง tab
-	let readingDate = $state('1990-05-15T14:30:00+07:00');
-	let readingLatitude = $state('13.75');
-	let readingLongitude = $state('100.5');
+	let readingDate = $state('1992-08-08');
+	let readingTime = $state('16:49');
+	let readingCity = $state('ยะลา');
 	let readingGender = $state('male');
 	let readingHouseSystem = $state('porphyry');
 	let readingSolarTime = $state(false);
@@ -268,18 +269,13 @@
 
 	async function runReading(): Promise<void> {
 		const date = readingDate.trim();
+		const city = readingCity.trim();
 		if (!date) {
-			readingError = 'กรุณากรอกวันเวลาเกิด';
+			readingError = 'กรุณาเลือกวันเกิด';
 			return;
 		}
-		const latitude = Number(readingLatitude);
-		const longitude = Number(readingLongitude);
-		if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90) {
-			readingError = 'ละติจูดต้องอยู่ระหว่าง -90 ถึง 90';
-			return;
-		}
-		if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
-			readingError = 'ลองจิจูดต้องอยู่ระหว่าง -180 ถึง 180';
+		if (!city) {
+			readingError = 'กรุณาพิมพ์ชื่อจังหวัดหรือเมืองที่เกิด';
 			return;
 		}
 		readingBusy = true;
@@ -288,8 +284,8 @@
 		try {
 			const input: Record<string, unknown> = {
 				date,
-				latitude,
-				longitude,
+				time: readingTime || '12:00',
+				city,
 				house_system: readingHouseSystem,
 				solar_time: readingSolarTime
 			};
@@ -520,8 +516,8 @@
 			<div class="card">
 				<h2>ดูดวง / Detailed Reading</h2>
 				<p class="muted small">
-					ใส่ข้อมูลวันเวลาเกิดและพิกัดจริงเพื่อคำนวณ BaZi, Vedic, Western และ Human Design
-					แบบละเอียด พร้อมคำทำนายภาษาไทย (ใช้เวลาท้องถิ่นพร้อม offset เช่น +07:00)
+					กรอกแค่ <strong>วันเกิด · เวลาเกิด · เมืองที่เกิด</strong> — ระบบหาพิกัดและเวลาท้องถิ่นให้อัตโนมัติ
+					(รองรับ 77 จังหวัดของไทยและเมืองใหญ่ทั่วโลก)
 				</p>
 				<form
 					onsubmit={(event) => {
@@ -529,38 +525,46 @@
 						void runReading();
 					}}
 				>
-					<div class="row grow">
-						<label for="reading-date" class="muted small">วันเวลาเกิด</label>
+					<div class="row" style="flex-wrap: wrap">
+						<label for="reading-date" class="muted small">วันเกิด</label>
+						<input id="reading-date" type="date" bind:value={readingDate} style="width: 160px" />
+						<label for="reading-time" class="muted small">เวลาเกิด</label>
+						<input id="reading-time" type="time" bind:value={readingTime} style="width: 120px" />
+						<label for="reading-city" class="muted small">เมือง/จังหวัดที่เกิด</label>
 						<input
-							id="reading-date"
+							id="reading-city"
 							type="text"
-							class="mono"
-							bind:value={readingDate}
-							placeholder="1990-05-15T14:30:00+07:00"
+							list="reading-cities"
+							bind:value={readingCity}
+							placeholder="เช่น ยะลา, Bangkok, Tokyo, London, New York"
 							style="min-width: 260px"
 						/>
-					</div>
-					<div class="row" style="margin-top: 8px; flex-wrap: wrap">
-						<label for="reading-lat" class="muted small">ละติจูด</label>
-						<input id="reading-lat" type="text" bind:value={readingLatitude} style="width: 90px" />
-						<label for="reading-lon" class="muted small">ลองจิจูด</label>
-						<input id="reading-lon" type="text" bind:value={readingLongitude} style="width: 90px" />
+						<datalist id="reading-cities">
+							{#each CITIES as city (city.en + city.th)}
+								<option value={city.th}>{city.th} ({city.en}, {city.country})</option>
+							{/each}
+						</datalist>
 						<label for="reading-gender" class="muted small">เพศ</label>
 						<select id="reading-gender" bind:value={readingGender}>
 							<option value="male">ชาย</option>
 							<option value="female">หญิง</option>
 							<option value="">ไม่ระบุ</option>
 						</select>
-						<label for="reading-house" class="muted small">House system</label>
-						<select id="reading-house" bind:value={readingHouseSystem}>
-							<option value="porphyry">Porphyry</option>
-							<option value="equal">Equal</option>
-							<option value="whole_sign">Whole Sign</option>
-						</select>
-						<label class="muted small">
-							<input type="checkbox" bind:checked={readingSolarTime} /> Solar time (BaZi)
-						</label>
 					</div>
+					<details style="margin-top: 8px">
+						<summary class="muted small">ตัวเลือกเพิ่มเติม (ไม่จำเป็น)</summary>
+						<div class="row" style="margin-top: 8px; flex-wrap: wrap">
+							<label for="reading-house" class="muted small">House system</label>
+							<select id="reading-house" bind:value={readingHouseSystem}>
+								<option value="porphyry">Porphyry</option>
+								<option value="equal">Equal</option>
+								<option value="whole_sign">Whole Sign</option>
+							</select>
+							<label class="muted small">
+								<input type="checkbox" bind:checked={readingSolarTime} /> Solar time (BaZi)
+							</label>
+						</div>
+					</details>
 					<div class="row" style="margin-top: 10px">
 						<button class="primary" type="submit" disabled={readingBusy}>
 							{readingBusy ? 'กำลังคำนวณ...' : 'ทำนายดวง'}
@@ -578,8 +582,11 @@
 					<h2>ภาพรวมดวงชะตา</h2>
 					<pre>{readingResult.overview}</pre>
 					<p class="muted small" style="margin-bottom: 0">
-						UTC: {readingResult.utc} · พิกัด {readingResult.location.latitude},
-						{readingResult.location.longitude}{readingResult.location.assumed ? ' (สมมติ 0/0)' : ''}
+						UTC: {readingResult.utc} · {readingResult.location.city ?? 'ไม่ระบุเมือง'} · พิกัด
+						{readingResult.location.latitude}, {readingResult.location.longitude}{readingResult
+							.location.assumed
+							? ' (สมมติ 0/0)'
+							: ''}
 					</p>
 				</div>
 				{#each readingResult.sections as section (section.system)}

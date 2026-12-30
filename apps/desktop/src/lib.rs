@@ -80,8 +80,8 @@ pub struct DesktopApp {
     pub agent_report: Option<Result<RunReport, String>>,
     pub last_error: Option<String>,
     pub reading_date: String,
-    pub reading_latitude: String,
-    pub reading_longitude: String,
+    pub reading_time: String,
+    pub reading_city: String,
     pub reading_gender: String,
     pub reading_result: Option<serde_json::Value>,
     pub reading_error: Option<String>,
@@ -102,9 +102,9 @@ impl DesktopApp {
             agent_session: "desktop".to_string(),
             agent_report: None,
             last_error: None,
-            reading_date: "1990-05-15T14:30:00+07:00".to_string(),
-            reading_latitude: "13.75".to_string(),
-            reading_longitude: "100.5".to_string(),
+            reading_date: "1992-08-08".to_string(),
+            reading_time: "16:49".to_string(),
+            reading_city: "ยะลา".to_string(),
             reading_gender: "male".to_string(),
             reading_result: None,
             reading_error: None,
@@ -167,24 +167,25 @@ impl DesktopApp {
     pub fn run_reading(&mut self) {
         self.reading_result = None;
         self.reading_error = None;
-        let latitude = match self.reading_latitude.trim().parse::<f64>() {
-            Ok(value) if (-90.0..=90.0).contains(&value) => value,
-            _ => {
-                self.reading_error = Some("latitude must be between -90 and 90".to_string());
-                return;
-            }
-        };
-        let longitude = match self.reading_longitude.trim().parse::<f64>() {
-            Ok(value) if (-180.0..=180.0).contains(&value) => value,
-            _ => {
-                self.reading_error = Some("longitude must be between -180 and 180".to_string());
-                return;
-            }
+        let date = self.reading_date.trim();
+        let city = self.reading_city.trim();
+        if date.is_empty() {
+            self.reading_error = Some("กรุณากรอกวันเกิด (YYYY-MM-DD)".to_string());
+            return;
+        }
+        if city.is_empty() {
+            self.reading_error = Some("กรุณากรอกเมือง/จังหวัดที่เกิด".to_string());
+            return;
+        }
+        let time = if self.reading_time.trim().is_empty() {
+            "12:00"
+        } else {
+            self.reading_time.trim()
         };
         let mut input = serde_json::json!({
-            "date": self.reading_date.trim(),
-            "latitude": latitude,
-            "longitude": longitude,
+            "date": date,
+            "time": time,
+            "city": city,
         });
         if !self.reading_gender.trim().is_empty() {
             input["gender"] = serde_json::Value::String(self.reading_gender.trim().to_string());
@@ -504,18 +505,26 @@ fn draw_events(ui: &mut eframe::egui::Ui, app: &DesktopApp) {
 fn draw_reading(ui: &mut eframe::egui::Ui, app: &mut DesktopApp) {
     use eframe::egui::RichText;
     ui.heading("Reading / ดูดวง");
-    ui.label("BaZi · Vedic · Western · Human Design — กรอกวันเวลาเกิดพร้อม offset และพิกัดจริง");
+    ui.label("BaZi · Vedic · Western · Human Design — กรอกวันเกิด เวลา และเมือง (77 จังหวัดไทย + เมืองใหญ่ทั่วโลก)");
     ui.horizontal(|ui| {
-        ui.label("Birth:");
+        ui.label("วันเกิด:");
         ui.add(
             eframe::egui::TextEdit::singleline(&mut app.reading_date)
-                .hint_text("1990-05-15T14:30:00+07:00")
-                .desired_width(230.0),
+                .hint_text("1992-08-08")
+                .desired_width(110.0),
         );
-        ui.label("Lat:");
-        ui.add(eframe::egui::TextEdit::singleline(&mut app.reading_latitude).desired_width(70.0));
-        ui.label("Lon:");
-        ui.add(eframe::egui::TextEdit::singleline(&mut app.reading_longitude).desired_width(70.0));
+        ui.label("เวลา:");
+        ui.add(
+            eframe::egui::TextEdit::singleline(&mut app.reading_time)
+                .hint_text("16:49")
+                .desired_width(60.0),
+        );
+        ui.label("เมือง:");
+        ui.add(
+            eframe::egui::TextEdit::singleline(&mut app.reading_city)
+                .hint_text("ยะลา / Bangkok / Tokyo / London")
+                .desired_width(200.0),
+        );
     });
     ui.horizontal(|ui| {
         ui.label("Gender:");

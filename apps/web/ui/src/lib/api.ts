@@ -151,7 +151,7 @@ export interface ReadingSection {
 export interface ReadingResult {
 	system: string;
 	utc: string;
-	location: { latitude: number; longitude: number; assumed?: boolean };
+	location: { latitude: number; longitude: number; city?: string; assumed?: boolean };
 	overview: string;
 	sections: ReadingSection[];
 	charts: Record<string, unknown>;
