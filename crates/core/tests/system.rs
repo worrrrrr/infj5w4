@@ -1465,3 +1465,90 @@ fn tool_approvals_hold_mutating_tools_until_allowed_or_denied() {
     );
     reopened.shutdown().unwrap();
 }
+
+#[test]
+fn message_feedback_is_persisted_and_validated() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+    core.context()
+        .append("fb-session", wor_context::MessageRole::User, "hello")
+        .unwrap();
+    core.context()
+        .append(
+            "fb-session",
+            wor_context::MessageRole::Assistant,
+            "hi there",
+        )
+        .unwrap();
+
+    let set = core.execute_line(
+        &ctx,
+        r#"feedback set fb-session 1 up --note="great answer""#,
+    );
+    assert!(set.ok, "{}", set.output);
+    assert_eq!(set.data["value"], "up");
+    assert_eq!(set.data["index"], 1);
+    assert_eq!(set.data["note"], "great answer");
+    let replaced = core.execute_line(
+        &ctx,
+        r#"feedback set fb-session 1 down --note="not useful""#,
+    );
+    assert!(replaced.ok, "{}", replaced.output);
+    assert_eq!(replaced.data["value"], "down");
+    let list = core.execute_line(&ctx, "feedback list --session=fb-session");
+    assert!(list.ok, "{}", list.output);
+    assert_eq!(list.data.as_array().unwrap().len(), 1);
+    assert_eq!(list.data[0]["value"], "down");
+    assert_eq!(list.data[0]["note"], "not useful");
+    let all = core.execute_line(&ctx, "feedback list");
+    assert_eq!(all.data.as_array().unwrap().len(), 1);
+
+    let out_of_range = core.execute_line(&ctx, "feedback set fb-session 9 up");
+    assert!(!out_of_range.ok);
+    assert!(
+        out_of_range.output.contains("out of range"),
+        "{}",
+        out_of_range.output
+    );
+    let bad_value = core.execute_line(&ctx, "feedback set fb-session 0 sideways");
+    assert!(!bad_value.ok);
+    assert!(
+        bad_value.output.contains("expected up or down"),
+        "{}",
+        bad_value.output
+    );
+    let missing = core.execute_line(&ctx, "feedback set missing-session 0 up");
+    assert!(!missing.ok);
+    assert!(missing.output.contains("not found"), "{}", missing.output);
+
+    let cleared = core.execute_line(&ctx, "feedback clear fb-session 1");
+    assert!(cleared.ok, "{}", cleared.output);
+    assert_eq!(cleared.data["removed"], true);
+    let after_clear = core.execute_line(&ctx, "feedback list --session=fb-session");
+    assert!(after_clear.ok);
+    assert_eq!(after_clear.data.as_array().unwrap().len(), 0);
+
+    assert!(
+        core.execute_line(&ctx, "feedback set fb-session 0 up --note=keep")
+            .ok
+    );
+    let events = core.execute_line(&ctx, "events --limit=30");
+    assert!(
+        events.output.contains("feedback_recorded"),
+        "{}",
+        events.output
+    );
+    core.shutdown().unwrap();
+    drop(core);
+    let reopened = Core::bootstrap(test_config(dir.path())).unwrap();
+    reopened.initialize().unwrap();
+    let persisted = reopened.execute_line(&ctx, "feedback list --session=fb-session");
+    assert!(persisted.ok, "{}", persisted.output);
+    assert_eq!(persisted.data.as_array().unwrap().len(), 1);
+    assert_eq!(persisted.data[0]["value"], "up");
+    assert_eq!(persisted.data[0]["index"], 0);
+    assert_eq!(persisted.data[0]["note"], "keep");
+    reopened.shutdown().unwrap();
+}

@@ -722,7 +722,8 @@ fn models_command_lists_provider_catalog_and_chat_supports_model_and_effort_over
                 assert_eq!(request["model"], "override-model");
                 assert_eq!(request["reasoning_effort"], "high");
                 serde_json::json!({
-                    "choices": [{"message": {"role": "assistant", "content": "override ok"}}]
+                    "choices": [{"message": {"role": "assistant", "content": "override ok"}}],
+                    "usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}
                 })
                 .to_string()
             };
@@ -764,6 +765,16 @@ fn models_command_lists_provider_catalog_and_chat_supports_model_and_effort_over
     assert_eq!(chat.output, "override ok");
     assert_eq!(chat.data["model"], "override-model");
     assert_eq!(chat.data["reasoning_effort"], "high");
+    assert_eq!(chat.data["usage"]["prompt_tokens"], 11);
+    assert_eq!(chat.data["usage"]["completion_tokens"], 7);
+    assert_eq!(chat.data["usage"]["total_tokens"], 18);
+    // Usage is also persisted in the assistant message metadata.
+    let session = core.context().session("override-test").unwrap();
+    let assistant = session.messages.last().unwrap();
+    assert_eq!(
+        assistant.metadata.as_ref().unwrap()["usage"]["total_tokens"],
+        18
+    );
 }
 
 #[test]

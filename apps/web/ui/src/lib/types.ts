@@ -69,6 +69,12 @@ export type PlanReport = {
 
 export type PlanState = 'pending' | 'approved' | 'rejected';
 
+export type TokenUsage = {
+	prompt_tokens: number;
+	completion_tokens: number;
+	total_tokens: number;
+};
+
 export type ChatMessage = {
 	id: string;
 	role: 'user' | 'assistant';
@@ -78,6 +84,7 @@ export type ChatMessage = {
 	plan?: PlanReport | null;
 	planState?: PlanState;
 	planSession?: string;
+	usage?: TokenUsage | null;
 };
 
 export type SessionSummary = {

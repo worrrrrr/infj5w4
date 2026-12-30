@@ -6,6 +6,7 @@
 // against the built workspace UI (chat, plan review, automations, files,
 // reading).
 import { spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import {
   mkdtempSync,
   rmSync,
@@ -79,13 +80,60 @@ const run = (args) => {
   };
 };
 
+/** Mock OpenAI-compatible provider for the AI chat / usage footer UI checks. */
+function startMockProvider(port) {
+  return new Promise((resolveStart, rejectStart) => {
+    const server = createServer((req, res) => {
+      if (req.method === 'GET' && req.url === '/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ id: 'ui-verify-model' }] }));
+        return;
+      }
+      if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+        let body = '';
+        req.on('data', (chunk) => (body += chunk));
+        req.on('end', () => {
+          let parsed = {};
+          try {
+            parsed = JSON.parse(body);
+          } catch {
+            // ignored
+          }
+          const last = parsed.messages?.[parsed.messages.length - 1]?.content ?? '';
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              choices: [
+                { message: { role: 'assistant', content: `mock-ui-reply: ${last}` } }
+              ],
+              usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 }
+            })
+          );
+        });
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    server.once('error', rejectStart);
+    server.listen(port, '127.0.0.1', () => resolveStart(server));
+  });
+}
+
 /** Start `wor-desktop --serve-workspace` and resolve its printed URL. */
 function startWorkspaceServer(dataDir) {
   return new Promise((resolveStart, rejectStart) => {
     const child = spawn(
       desktopBin,
       ['--serve-workspace', '--addr', '127.0.0.1:0', '--data-dir', dataDir, '--static-dir', uiDir],
-      { cwd: root, env: { ...process.env, WOR_STATIC_DIR: '' }, stdio: ['ignore', 'pipe', 'pipe'] }
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          WOR_STATIC_DIR: '',
+          WOR_UI_VERIFY_KEY: 'ui-verify-secret'
+        },
+        stdio: ['ignore', 'pipe', 'pipe']
+      }
     );
     let out = '';
     let err = '';
@@ -317,6 +365,93 @@ async function runUiTests(desktopUrl) {
       'approved plan execution'
     );
     check('headless UI: Plan mode review card approves and executes (succeeded: 4)', planApproved === true);
+
+    // 2a2. Chat mode with mock provider: token usage footer, feedback, read aloud.
+    await click('button[aria-label="เมนูคำสั่ง"]');
+    await waitFor(`Boolean(document.querySelector('[role="menuitem"]'))`, 'composer menu');
+    await clickByText('body', '[role="menuitem"]', 'New chat');
+    await setSelect('select[aria-label="Mode"]', 'chat');
+    await waitFor(
+      `document.querySelector('select[aria-label="Mode"]')?.value === 'chat' &&
+       document.querySelector('select[aria-label="Model"]')?.value === 'ui-verify-model'`,
+      'chat mode with loaded model'
+    );
+    await sendChat('hello usage');
+    const usageFooter = await waitFor(
+      `(() => {
+        const rows = document.querySelectorAll('.chat-row.assistant');
+        const row = rows[rows.length - 1];
+        if (!row) return false;
+        const text = row.querySelector('.chat-text')?.textContent || '';
+        const footer = row.querySelector('.usage-footer')?.innerText || '';
+        if (!text.includes('mock-ui-reply') || !footer.includes('17 total')) return false;
+        return { text: text.slice(0, 40), footer };
+      })()`,
+      'assistant reply with usage footer'
+    );
+    check(
+      'headless UI: Chat mode reply shows token usage footer (12 in / 5 out / 17 total)',
+      usageFooter &&
+        usageFooter.footer.includes('12 in') &&
+        usageFooter.footer.includes('5 out') &&
+        usageFooter.footer.includes('17 total'),
+      String(usageFooter?.footer || '').replace(/\n/g, ' ')
+    );
+    await evaluate(
+      `(() => {
+        const rows = document.querySelectorAll('.chat-row.assistant');
+        const row = rows[rows.length - 1];
+        const btn = row?.querySelector('button[aria-label="ถูกใจ"]');
+        if (!btn) return false;
+        btn.click();
+        return true;
+      })()`
+    );
+    await waitFor(
+      `(() => {
+        const rows = document.querySelectorAll('.chat-row.assistant');
+        const row = rows[rows.length - 1];
+        return row?.querySelector('button[aria-label="ถูกใจ"]')?.getAttribute('aria-pressed') === 'true';
+      })()`,
+      'like feedback'
+    );
+    await evaluate(
+      `(() => {
+        const rows = document.querySelectorAll('.chat-row.assistant');
+        const row = rows[rows.length - 1];
+        const btn = row?.querySelector('button[aria-label="ไม่ถูกใจ"]');
+        if (!btn) return false;
+        btn.click();
+        return true;
+      })()`
+    );
+    const feedbackState = await waitFor(
+      `(() => {
+        const rows = document.querySelectorAll('.chat-row.assistant');
+        const row = rows[rows.length - 1];
+        if (!row) return false;
+        const like = row.querySelector('button[aria-label="ถูกใจ"]')?.getAttribute('aria-pressed');
+        const dislike = row.querySelector('button[aria-label="ไม่ถูกใจ"]')?.getAttribute('aria-pressed');
+        return like === 'false' && dislike === 'true' ? { like, dislike } : false;
+      })()`,
+      'dislike replaces like'
+    );
+    check(
+      'headless UI: message feedback toggles like then dislike (persisted via feedback command)',
+      feedbackState?.dislike === 'true',
+      'like=false dislike=true'
+    );
+    const readAloud = await evaluate(
+      `(() => {
+        const rows = document.querySelectorAll('.chat-row.assistant');
+        const row = rows[rows.length - 1];
+        const btn = row?.querySelector('button[aria-label="อ่านออกเสียง"]');
+        if (!btn) return false;
+        btn.click();
+        return true;
+      })()`
+    );
+    check('headless UI: read-aloud control is present and clickable', readAloud === true);
 
     // 2b. Permission presets: Full access needs confirmation; Read Only blocks tools.
     await evaluate(`(() => {
@@ -578,6 +713,7 @@ async function runUiTests(desktopUrl) {
 
 const dataDir = mkdtempSync(join(tmpdir(), 'wor-desktop-verify-'));
 let serverChild = null;
+const providers = [];
 try {
   const ws = run(['--check-workspace', '--json', '--data-dir', dataDir, '--static-dir', uiDir]);
   let parsed = null;
@@ -619,6 +755,23 @@ try {
     custom.stdout
   );
 
+  // Configure an OpenAI-compatible mock provider so the UI can exercise real
+  // Chat mode, token usage footer and message feedback.
+  const providerPort = await freePort();
+  const mockProvider = await startMockProvider(providerPort);
+  providers.push(mockProvider);
+  writeFileSync(
+    join(dataDir, 'config.json'),
+    JSON.stringify({
+      ai: {
+        enabled: true,
+        base_url: `http://127.0.0.1:${providerPort}/v1/chat/completions`,
+        model: 'ui-verify-model',
+        api_key_env: 'WOR_UI_VERIFY_KEY'
+      }
+    })
+  );
+
   // Headless UI end-to-end against the same server used by the WebView shell.
   const started = await startWorkspaceServer(dataDir);
   serverChild = started.child;
@@ -636,6 +789,13 @@ try {
     serverChild?.kill();
   } catch {
     // ignore
+  }
+  for (const provider of providers) {
+    try {
+      provider.close();
+    } catch {
+      // ignore
+    }
   }
   await sleep(300);
   try {

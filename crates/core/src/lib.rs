@@ -14,6 +14,7 @@ pub mod approvals;
 mod commands;
 mod error;
 mod external;
+pub mod feedback;
 pub mod permissions;
 mod schedules;
 mod tasks;
@@ -45,6 +46,7 @@ use wor_storage::Storage;
 pub use approvals::ToolApproval;
 pub use error::CoreError;
 pub use external::{ProcessBackend, RemoteBackend};
+pub use feedback::FeedbackRecord;
 pub use schedules::Schedule;
 pub use tasks::TaskOutcome;
 
@@ -150,6 +152,7 @@ pub(crate) struct CoreInner {
     pub(crate) session_permissions: Mutex<HashMap<String, String>>,
     pub(crate) approval_modes: Mutex<HashMap<String, String>>,
     pub(crate) approvals: Mutex<Vec<approvals::ToolApproval>>,
+    pub(crate) feedback: Mutex<HashMap<String, feedback::FeedbackRecord>>,
 }
 
 impl CoreInner {
@@ -475,6 +478,12 @@ impl Core {
             .flatten()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
+        let feedback_map: HashMap<String, feedback::FeedbackRecord> = storage
+            .get_kv("message_feedback")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
 
         let inner = Arc::new(CoreInner {
             config: RwLock::new(config.clone()),
@@ -497,6 +506,7 @@ impl Core {
             session_permissions: Mutex::new(session_permissions),
             approval_modes: Mutex::new(approval_modes),
             approvals: Mutex::new(approval_list),
+            feedback: Mutex::new(feedback_map),
         });
         let core = Self { inner };
 
@@ -898,6 +908,89 @@ impl Core {
             json!({"id": updated.id, "session": updated.session, "status": "allowed"}),
         );
         Ok(updated)
+    }
+
+    fn feedback_key(session: &str, index: usize) -> String {
+        format!("{session}:{index}")
+    }
+
+    fn persist_feedback(&self, map: &HashMap<String, feedback::FeedbackRecord>) {
+        if let Ok(raw) = serde_json::to_string(map) {
+            let _ = self.inner.storage.put_kv("message_feedback", &raw);
+        }
+    }
+
+    /// All message feedback records sorted by session and message index.
+    pub fn feedback(&self) -> Vec<feedback::FeedbackRecord> {
+        let mut list: Vec<feedback::FeedbackRecord> =
+            lock_mutex(&self.inner.feedback).values().cloned().collect();
+        list.sort_by(|a, b| {
+            a.session
+                .cmp(&b.session)
+                .then_with(|| a.index.cmp(&b.index))
+        });
+        list
+    }
+
+    /// Feedback for one session sorted by message index.
+    pub fn feedback_for_session(&self, session: &str) -> Vec<feedback::FeedbackRecord> {
+        let mut list: Vec<feedback::FeedbackRecord> = lock_mutex(&self.inner.feedback)
+            .values()
+            .filter(|item| item.session == session)
+            .cloned()
+            .collect();
+        list.sort_by_key(|item| item.index);
+        list
+    }
+
+    /// Record or replace thumbs feedback for one message of a session.
+    pub fn set_feedback(
+        &self,
+        session: &str,
+        index: usize,
+        value: &str,
+        note: Option<String>,
+    ) -> Result<feedback::FeedbackRecord, String> {
+        let Some(canonical) = feedback::canonical_value(value) else {
+            return Err(format!(
+                "invalid feedback value '{value}': expected up or down"
+            ));
+        };
+        let Some(context_session) = self.context().session(session) else {
+            return Err(format!("session '{session}' not found"));
+        };
+        if index >= context_session.messages.len() {
+            return Err(format!(
+                "message index {index} is out of range for session '{session}' ({} messages)",
+                context_session.messages.len()
+            ));
+        }
+        let record = feedback::record(session, index, canonical, note);
+        {
+            let mut guard = lock_mutex(&self.inner.feedback);
+            guard.insert(Self::feedback_key(session, index), record.clone());
+            self.persist_feedback(&guard);
+        }
+        self.publish_event(
+            EventKind::FeedbackRecorded,
+            json!({
+                "session": session,
+                "index": index,
+                "value": canonical,
+                "note": record.note,
+            }),
+        );
+        Ok(record)
+    }
+
+    /// Remove feedback for one message; returns true if one existed.
+    pub fn clear_feedback(&self, session: &str, index: usize) -> bool {
+        let mut guard = lock_mutex(&self.inner.feedback);
+        let removed = guard.remove(&Self::feedback_key(session, index)).is_some();
+        if removed {
+            self.persist_feedback(&guard);
+        }
+        removed
     }
 
     /// Record the tool result for a claimed approval request.

@@ -89,6 +89,11 @@ fn builtin_specs() -> Vec<CommandSpec> {
             "approvals <list|mode|allow|deny> ...",
             "Tool-level approvals: set session mode auto/ask and allow or deny pending mutating tool calls",
         ),
+        CommandSpec::new(
+            "feedback",
+            "feedback <set|list|clear> ...",
+            "Record, list or clear thumbs up/down feedback for assistant messages",
+        ),
         CommandSpec::new("whoami", "whoami", "Show the current principal"),
     ]
 }
@@ -247,6 +252,7 @@ impl CommandRunner for Core {
             "schedule" => self.cmd_schedules(ctx, command),
             "permission" => self.cmd_permission(ctx, command),
             "approvals" => self.cmd_approvals(ctx, command),
+            "feedback" => self.cmd_feedback(ctx, command),
             "whoami" => self.cmd_whoami(ctx),
             other => {
                 let extensions = lock_rw(&self.inner.extensions).clone();
@@ -1481,6 +1487,106 @@ impl Core {
             }
             other => CommandResponse::err(format!(
                 "unknown approvals action '{other}'. usage: approvals <list|mode|allow|deny> ..."
+            )),
+        }
+    }
+
+    fn cmd_feedback(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        let sub = command.arg(0).unwrap_or("list");
+        match sub {
+            "list" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let filter = command
+                    .flag("session")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let list = match filter {
+                    Some(session) => self.feedback_for_session(session),
+                    None => self.feedback(),
+                };
+                let text = if list.is_empty() {
+                    "no feedback".to_string()
+                } else {
+                    let mut text = format!(
+                        "{:<16} {:<7} {:<6} {:<22} {}",
+                        "SESSION", "INDEX", "VALUE", "CREATED", "NOTE"
+                    );
+                    for item in &list {
+                        text.push_str(&format!(
+                            "\n{:<16} {:<7} {:<6} {:<22} {}",
+                            item.session,
+                            item.index,
+                            item.value,
+                            format_ts(item.created_at_ms),
+                            item.note.as_deref().unwrap_or("-")
+                        ));
+                    }
+                    text
+                };
+                CommandResponse::ok_data(text, to_value(&list))
+            }
+            "set" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(session) = command.arg(1) else {
+                    return missing_arg("feedback set <session> <index> <up|down> [--note=text]");
+                };
+                let Some(raw_index) = command.arg(2) else {
+                    return missing_arg("feedback set <session> <index> <up|down> [--note=text]");
+                };
+                let Ok(index) = raw_index.parse::<usize>() else {
+                    return CommandResponse::err(format!(
+                        "invalid message index '{raw_index}': expected a non-negative integer"
+                    ));
+                };
+                let Some(value) = command.arg(3) else {
+                    return missing_arg("feedback set <session> <index> <up|down> [--note=text]");
+                };
+                let note = command
+                    .flag("note")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                match self.set_feedback(session, index, value, note) {
+                    Ok(record) => CommandResponse::ok_data(
+                        format!(
+                            "feedback {} recorded for session '{}' message {}",
+                            record.value, record.session, record.index
+                        ),
+                        to_value(&record),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "clear" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(session) = command.arg(1) else {
+                    return missing_arg("feedback clear <session> <index>");
+                };
+                let Some(raw_index) = command.arg(2) else {
+                    return missing_arg("feedback clear <session> <index>");
+                };
+                let Ok(index) = raw_index.parse::<usize>() else {
+                    return CommandResponse::err(format!(
+                        "invalid message index '{raw_index}': expected a non-negative integer"
+                    ));
+                };
+                let removed = self.clear_feedback(session, index);
+                CommandResponse::ok_data(
+                    format!(
+                        "feedback for session '{session}' message {index} {}",
+                        if removed { "cleared" } else { "was not set" }
+                    ),
+                    json!({"session": session, "index": index, "removed": removed}),
+                )
+            }
+            other => CommandResponse::err(format!(
+                "unknown feedback action '{other}'. usage: feedback <set|list|clear> ..."
             )),
         }
     }

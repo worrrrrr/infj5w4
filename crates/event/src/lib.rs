@@ -43,6 +43,7 @@ pub enum EventKind {
     PermissionUpdated,
     ApprovalRequested,
     ApprovalResolved,
+    FeedbackRecorded,
 }
 
 impl EventKind {
@@ -75,6 +76,7 @@ impl EventKind {
             EventKind::PermissionUpdated => "permission_updated",
             EventKind::ApprovalRequested => "approval_requested",
             EventKind::ApprovalResolved => "approval_resolved",
+            EventKind::FeedbackRecorded => "feedback_recorded",
         }
     }
 }

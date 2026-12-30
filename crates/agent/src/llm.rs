@@ -18,6 +18,49 @@ pub struct ChatOptions {
     pub reasoning_effort: Option<String>,
 }
 
+/// Token usage reported by an OpenAI-compatible provider response.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TokenUsage {
+    #[serde(default)]
+    pub prompt_tokens: u64,
+    #[serde(default)]
+    pub completion_tokens: u64,
+    #[serde(default)]
+    pub total_tokens: u64,
+}
+
+/// Extract `usage` from a chat completion response, accepting both
+/// `prompt_tokens`/`completion_tokens` and `input_tokens`/`output_tokens`.
+pub fn extract_usage(value: &Value) -> Option<TokenUsage> {
+    let usage = value.get("usage")?;
+    if !usage.is_object() {
+        return None;
+    }
+    let prompt = usage
+        .get("prompt_tokens")
+        .or_else(|| usage.get("input_tokens"))
+        .and_then(Value::as_u64);
+    let completion = usage
+        .get("completion_tokens")
+        .or_else(|| usage.get("output_tokens"))
+        .and_then(Value::as_u64);
+    let total = usage
+        .get("total_tokens")
+        .and_then(Value::as_u64)
+        .or_else(|| match (prompt, completion) {
+            (Some(prompt), Some(completion)) => Some(prompt + completion),
+            _ => None,
+        });
+    if prompt.is_none() && completion.is_none() && total.is_none() {
+        return None;
+    }
+    Some(TokenUsage {
+        prompt_tokens: prompt.unwrap_or(0),
+        completion_tokens: completion.unwrap_or(0),
+        total_tokens: total.unwrap_or(0),
+    })
+}
+
 pub fn chat_configured(config: &AiConfig) -> bool {
     config
         .base_url
@@ -169,6 +212,16 @@ pub fn complete_with(
     messages: &[(String, String)],
     options: &ChatOptions,
 ) -> Result<String, String> {
+    complete_with_usage(config, messages, options).map(|(reply, _usage)| reply)
+}
+
+/// Like [`complete_with`] but also returns token usage when the provider
+/// includes a `usage` object in its response.
+pub fn complete_with_usage(
+    config: &AiConfig,
+    messages: &[(String, String)],
+    options: &ChatOptions,
+) -> Result<(String, Option<TokenUsage>), String> {
     if !chat_configured(config) {
         return Err(
             "AI chat is not configured: set ai.base_url, ai.model and an API key env var"
@@ -213,8 +266,10 @@ pub fn complete_with(
             let value: Value = response
                 .into_json()
                 .map_err(|err| format!("AI provider returned invalid JSON: {err}"))?;
-            extract_content(&value)
-                .ok_or_else(|| format!("AI provider response had no message content: {value}"))
+            let usage = extract_usage(&value);
+            let content = extract_content(&value)
+                .ok_or_else(|| format!("AI provider response had no message content: {value}"))?;
+            Ok((content, usage))
         }
         Err(ureq::Error::Status(code, response)) => Err(http_error(code, response)),
         Err(err) => Err(format!("AI request failed: {err}")),
@@ -224,6 +279,37 @@ pub fn complete_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_token_usage_from_provider_variants() {
+        let openai = serde_json::json!({
+            "usage": {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14}
+        });
+        let usage = extract_usage(&openai).unwrap();
+        assert_eq!(
+            (
+                usage.prompt_tokens,
+                usage.completion_tokens,
+                usage.total_tokens
+            ),
+            (10, 4, 14)
+        );
+
+        // Providers using input/output aliases without total_tokens.
+        let alias = serde_json::json!({"usage": {"input_tokens": 3, "output_tokens": 5}});
+        let usage = extract_usage(&alias).unwrap();
+        assert_eq!(
+            (
+                usage.prompt_tokens,
+                usage.completion_tokens,
+                usage.total_tokens
+            ),
+            (3, 5, 8)
+        );
+
+        assert!(extract_usage(&serde_json::json!({})).is_none());
+        assert!(extract_usage(&serde_json::json!({"usage": {}})).is_none());
+    }
 
     #[test]
     fn derives_models_url_from_chat_endpoint() {

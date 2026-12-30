@@ -86,7 +86,8 @@ const mockProvider = createServer((req, res) => {
               content
             }
           }
-        ]
+        ],
+        usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 }
       })
     );
   });
@@ -476,9 +477,14 @@ async function main() {
 
     const chat = await command('chat สวัสดี --session=verify-chat');
     check(
-      'real AI path: chat calls OpenAI-compatible provider',
-      chat.ok && chat.output === 'mock-ai: สวัสดี' && chat.data.model === 'verify-model',
-      chat.output
+      'real AI path: chat calls OpenAI-compatible provider and returns token usage',
+      chat.ok &&
+        chat.output === 'mock-ai: สวัสดี' &&
+        chat.data.model === 'verify-model' &&
+        chat.data.usage?.prompt_tokens === 12 &&
+        chat.data.usage?.completion_tokens === 5 &&
+        chat.data.usage?.total_tokens === 17,
+      `${chat.output} usage=${JSON.stringify(chat.data?.usage)}`
     );
     const models = await command('models');
     check(
@@ -526,6 +532,62 @@ async function main() {
 
     const cleared = await command('memory clear verify-fork');
     check('memory clear works', cleared.ok && cleared.data.cleared === true, cleared.output);
+
+    // Message feedback: thumbs persisted per session message and validated.
+    const fbSet = await command('feedback set verify-chat 1 up --note="helpful answer"');
+    check(
+      'feedback set records thumbs up with a note',
+      fbSet.ok &&
+        fbSet.data?.value === 'up' &&
+        fbSet.data?.index === 1 &&
+        fbSet.data?.note === 'helpful answer',
+      fbSet.output
+    );
+    const fbReplace = await command('feedback set verify-chat 1 down');
+    check(
+      'feedback set replaces an existing rating',
+      fbReplace.ok && fbReplace.data?.value === 'down',
+      fbReplace.output
+    );
+    const fbList = await command('feedback list --session=verify-chat');
+    check(
+      'feedback list returns the session rating',
+      fbList.ok &&
+        fbList.data?.length === 1 &&
+        fbList.data?.[0]?.index === 1 &&
+        fbList.data?.[0]?.value === 'down',
+      fbList.output
+    );
+    const fbBadIndex = await command('feedback set verify-chat 99 up');
+    check(
+      'feedback rejects out-of-range message indexes',
+      !fbBadIndex.ok && /out of range/.test(fbBadIndex.output),
+      fbBadIndex.output
+    );
+    const fbBadValue = await command('feedback set verify-chat 0 sideways');
+    check(
+      'feedback rejects invalid values',
+      !fbBadValue.ok && /expected up or down/.test(fbBadValue.output),
+      fbBadValue.output
+    );
+    const fbClear = await command('feedback clear verify-chat 1');
+    check(
+      'feedback clear removes the rating',
+      fbClear.ok && fbClear.data?.removed === true,
+      fbClear.output
+    );
+    const fbEmpty = await command('feedback list --session=verify-chat');
+    check(
+      'feedback list is empty after clear',
+      fbEmpty.ok && fbEmpty.data?.length === 0,
+      fbEmpty.output
+    );
+    const fbEvents = await command('events --limit=60');
+    check(
+      'feedback_recorded events are emitted',
+      fbEvents.ok && fbEvents.output.includes('feedback_recorded'),
+      'event present'
+    );
 
     // Files backend: real list/read/write confined to a workspace root.
     const workspaceWrite = await command(

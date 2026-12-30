@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { formatCompact, stateClass } from '#lib/api.ts';
 	import type { ChatMessage } from '#lib/types.ts';
 
@@ -7,22 +8,56 @@
 		messages,
 		busy,
 		copiedMessageId,
+		feedback,
 		oncopy,
 		onregenerate,
 		onuseprompt,
 		onapprove,
-		onreject
+		onreject,
+		onfeedback
 	}: {
 		loaded: boolean;
 		messages: ChatMessage[];
 		busy: boolean;
 		copiedMessageId: string | null;
+		feedback: Record<number, string>;
 		oncopy: (message: ChatMessage) => void;
 		onregenerate: (messageId: string) => void;
 		onuseprompt: (prompt: string) => void;
 		onapprove: (message: ChatMessage) => void;
 		onreject: (message: ChatMessage) => void;
+		onfeedback: (index: number, value: 'up' | 'down') => void;
 	} = $props();
+
+	let speakingId = $state<string | null>(null);
+
+	function readAloudSupported(): boolean {
+		return typeof window !== 'undefined' && 'speechSynthesis' in window;
+	}
+
+	function toggleSpeak(message: ChatMessage): void {
+		if (!readAloudSupported()) return;
+		if (speakingId === message.id) {
+			window.speechSynthesis.cancel();
+			speakingId = null;
+			return;
+		}
+		window.speechSynthesis.cancel();
+		const utterance = new SpeechSynthesisUtterance(message.content);
+		utterance.lang = /[\u0E00-\u0E7F]/.test(message.content) ? 'th-TH' : 'en-US';
+		utterance.onend = () => {
+			if (speakingId === message.id) speakingId = null;
+		};
+		utterance.onerror = () => {
+			if (speakingId === message.id) speakingId = null;
+		};
+		speakingId = message.id;
+		window.speechSynthesis.speak(utterance);
+	}
+
+	onDestroy(() => {
+		if (readAloudSupported()) window.speechSynthesis.cancel();
+	});
 </script>
 
 {#if !loaded}
@@ -43,7 +78,7 @@
 	</div>
 {:else}
 	<div class="chat-messages">
-		{#each messages as message (message.id)}
+		{#each messages as message, index (message.id)}
 			<div class="chat-row {message.role}">
 				{#if message.role === 'assistant'}
 					<div class="avatar assistant" aria-hidden="true">W</div>
@@ -133,6 +168,14 @@
 								{/if}
 							</div>
 						{/if}
+						{#if message.role === 'assistant' && message.usage}
+							<div class="usage-footer" aria-label="Token usage">
+								<span>tokens</span>
+								<span>{message.usage.prompt_tokens} in</span>
+								<span>{message.usage.completion_tokens} out</span>
+								<span>{message.usage.total_tokens} total</span>
+							</div>
+						{/if}
 					</div>
 					<div class="chat-actions">
 						{#if message.role === 'assistant'}
@@ -155,6 +198,38 @@
 								</svg>
 								สร้างใหม่
 							</button>
+							<button
+								type="button"
+								class={{ active: feedback[index] === 'up' }}
+								title="ชอบคำตอบนี้"
+								aria-label="ถูกใจ"
+								aria-pressed={feedback[index] === 'up'}
+								onclick={() => onfeedback(index, 'up')}
+							>
+								👍 ถูกใจ
+							</button>
+							<button
+								type="button"
+								class={{ active: feedback[index] === 'down' }}
+								title="ไม่ชอบคำตอบนี้"
+								aria-label="ไม่ถูกใจ"
+								aria-pressed={feedback[index] === 'down'}
+								onclick={() => onfeedback(index, 'down')}
+							>
+								👎 ไม่ถูกใจ
+							</button>
+							{#if readAloudSupported()}
+								<button
+									type="button"
+									class={{ active: speakingId === message.id }}
+									title="อ่านออกเสียงคำตอบ"
+									aria-label="อ่านออกเสียง"
+									aria-pressed={speakingId === message.id}
+									onclick={() => toggleSpeak(message)}
+								>
+									{speakingId === message.id ? '⏹ หยุดอ่าน' : '🔊 อ่านออกเสียง'}
+								</button>
+							{/if}
 						{/if}
 					</div>
 				</div>

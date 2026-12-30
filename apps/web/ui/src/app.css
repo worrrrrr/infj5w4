@@ -2258,6 +2258,30 @@ select.panel-input {
 	cursor: not-allowed;
 }
 
+.usage-footer {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-top: 9px;
+	padding-top: 7px;
+	border-top: 1px dashed rgba(148, 163, 184, 0.16);
+	font-size: 10.5px;
+	color: var(--text-muted);
+}
+
+.usage-footer span:first-child {
+	text-transform: uppercase;
+	letter-spacing: 0.07em;
+	font-weight: 700;
+	opacity: 0.85;
+}
+
+.chat-actions button.active {
+	color: #dbeafe;
+	background: rgba(79, 140, 255, 0.18);
+	border-color: rgba(110, 168, 255, 0.42);
+}
+
 .chat-actions {
 	display: flex;
 	align-items: center;

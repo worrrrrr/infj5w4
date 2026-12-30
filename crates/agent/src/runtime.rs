@@ -58,6 +58,8 @@ pub struct ChatReport {
     pub model: String,
     pub reasoning_effort: Option<String>,
     pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<crate::llm::TokenUsage>,
 }
 
 /// Model catalog reported by the configured AI provider.
@@ -284,7 +286,7 @@ impl AgentRuntime {
             model: Some(model.clone()),
             reasoning_effort: reasoning_effort.clone(),
         };
-        let reply = crate::llm::complete_with(&config.ai, &messages, &effective)
+        let (reply, usage) = crate::llm::complete_with_usage(&config.ai, &messages, &effective)
             .map_err(AgentError::Planning)?;
         core.context().append_with_metadata(
             session,
@@ -295,6 +297,7 @@ impl AgentRuntime {
                 "planner": "llm",
                 "model": model,
                 "reasoning_effort": reasoning_effort,
+                "usage": usage,
                 "ok": true,
             })),
         )?;
@@ -306,6 +309,7 @@ impl AgentRuntime {
                 "planner": "llm",
                 "model": model,
                 "reasoning_effort": reasoning_effort,
+                "usage": usage,
                 "steps": 0,
             }),
         );
@@ -315,6 +319,7 @@ impl AgentRuntime {
             model,
             reasoning_effort,
             session: session.to_string(),
+            usage,
         })
     }
 

@@ -13,7 +13,7 @@ mod planner;
 mod runtime;
 
 pub use commands::{AgentCommands, DEFAULT_SESSION};
-pub use llm::ChatOptions;
+pub use llm::{ChatOptions, TokenUsage};
 pub use planner::{
     Plan, PlanStep, build_external_prompt, external_plan, extract_date, rule_plan, today_utc,
 };

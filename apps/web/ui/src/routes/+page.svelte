@@ -42,6 +42,7 @@
 		type ModelReport,
 		type PlanReport,
 		type SessionSummary,
+		type TokenUsage,
 		type TabId,
 		type ThemeId
 	} from '#lib/types.ts';
@@ -107,6 +108,7 @@
 	let chatSettingsReady = $state(false);
 	let modelsRequested = $state(false);
 	let chatPermission = $state('workspace_write');
+	let chatFeedback = $state<Record<number, string>>({});
 	let chatAttachments = $state<ChatAttachment[]>([]);
 	let chatSession = $state('web');
 	let chatBusy = $state(false);
@@ -466,13 +468,20 @@
 		try {
 			const response = await executeCommand(`memory show ${quoteArg(session)}`);
 			if (response.ok && response.data && typeof response.data === 'object' && 'messages' in response.data) {
-				const messages = (response.data as { messages?: Array<{ role: string; content: string; timestamp_ms?: number }> })
-					.messages ?? [];
+				const messages = (response.data as {
+					messages?: Array<{
+						role: string;
+						content: string;
+						timestamp_ms?: number;
+						metadata?: { usage?: TokenUsage | null } | null;
+					}>;
+				}).messages ?? [];
 				chatMessages = messages.map((message, index) => ({
 					id: `history-${message.timestamp_ms ?? index}-${index}`,
 					role: message.role === 'user' ? 'user' : 'assistant',
 					content: message.content,
-					ok: true
+					ok: true,
+					usage: message.metadata?.usage ?? null
 				}));
 			} else {
 				chatMessages = [];
@@ -485,6 +494,46 @@
 			void scrollChatToBottom();
 			void loadSessions();
 			void loadSessionPermission();
+			void loadSessionFeedback();
+		}
+	}
+
+	async function loadSessionFeedback(): Promise<void> {
+		const session = chatSession.trim() || 'web';
+		try {
+			const response = await executeCommand(`feedback list --session=${quoteArg(session)}`);
+			if (response.ok && Array.isArray(response.data)) {
+				const next: Record<number, string> = {};
+				for (const item of response.data as Array<{ index?: number; value?: string }>) {
+					if (typeof item.index === 'number' && (item.value === 'up' || item.value === 'down')) {
+						next[item.index] = item.value;
+					}
+				}
+				chatFeedback = next;
+			}
+		} catch {
+			// Keep the existing feedback markers if the lookup fails.
+		}
+	}
+
+	async function setMessageFeedback(index: number, value: 'up' | 'down'): Promise<void> {
+		const session = chatSession.trim() || 'web';
+		const removing = chatFeedback[index] === value;
+		try {
+			const line = removing
+				? `feedback clear ${quoteArg(session)} ${index}`
+				: `feedback set ${quoteArg(session)} ${index} ${value}`;
+			const response = await executeCommand(line);
+			if (!response.ok) {
+				chatError = response.output || 'บันทึก feedback ไม่สำเร็จ';
+				return;
+			}
+			const next = { ...chatFeedback };
+			if (removing) delete next[index];
+			else next[index] = value;
+			chatFeedback = next;
+		} catch (err) {
+			chatError = errorText(err);
 		}
 	}
 
@@ -538,6 +587,10 @@
 				Array.isArray((response.data as PlanReport).steps)
 					? (response.data as PlanReport)
 					: null;
+			const usage =
+				chatMode === 'chat' && response.ok && response.data && typeof response.data === 'object'
+					? ((response.data as { usage?: TokenUsage | null }).usage ?? null)
+					: null;
 			chatMessages = [
 				...chatMessages,
 				{
@@ -548,7 +601,8 @@
 					report,
 					plan,
 					planState: plan ? 'pending' : undefined,
-					planSession: plan ? session : undefined
+					planSession: plan ? session : undefined,
+					usage
 				}
 			];
 			await refreshAll(true);
@@ -590,6 +644,7 @@
 		chatInput = '';
 		chatAttachments = [];
 		chatPermission = 'workspace_write';
+		chatFeedback = {};
 	}
 
 	async function decidePlan(message: ChatMessage, decision: 'approve' | 'reject'): Promise<void> {
@@ -1141,11 +1196,13 @@
 					messages={chatMessages}
 					busy={chatBusy}
 					copiedMessageId={copiedMessageId}
+					feedback={chatFeedback}
 					oncopy={(message) => void copyMessage(message)}
 					onregenerate={regenerateFrom}
 					onuseprompt={usePrompt}
 					onapprove={(message) => void decidePlan(message, 'approve')}
 					onreject={(message) => void decidePlan(message, 'reject')}
+					onfeedback={(index, value) => void setMessageFeedback(index, value)}
 				/>
 			</div>
 			{#if chatError}
