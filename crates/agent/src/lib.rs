@@ -8,6 +8,7 @@
 //! external process speaking a small JSON protocol (with optional fallback).
 
 mod commands;
+pub mod llm;
 mod planner;
 mod runtime;
 
@@ -15,7 +16,7 @@ pub use commands::{AgentCommands, DEFAULT_SESSION};
 pub use planner::{
     Plan, PlanStep, build_external_prompt, external_plan, extract_date, rule_plan, today_utc,
 };
-pub use runtime::{AgentError, AgentRuntime, RunReport, StepResult};
+pub use runtime::{AgentError, AgentRuntime, ChatReport, RunReport, StepResult};
 
 use std::sync::Arc;
 use wor_core::Core;

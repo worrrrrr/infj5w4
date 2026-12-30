@@ -1,0 +1,226 @@
+#!/usr/bin/env node
+// End-to-end checker for the WOR workspace: spawns a real wor-server process,
+// a mock OpenAI-compatible provider, and asserts each feature step by step.
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import net from 'node:net';
+
+const root = resolve(import.meta.dirname, '..');
+const serverBin = resolve(
+  root,
+  'target/debug',
+  process.platform === 'win32' ? 'wor-server.exe' : 'wor-server'
+);
+const staticDir = resolve(root, 'apps/web/ui/build');
+
+if (!existsSync(serverBin)) {
+  console.error(`Missing ${serverBin}; run: cargo build -p wor-web --bin wor-server`);
+  process.exit(2);
+}
+
+const freePort = () =>
+  new Promise((resolvePort, reject) => {
+    const s = net.createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address();
+      s.close(() => resolvePort(port));
+    });
+  });
+
+const mockProvider = createServer((req, res) => {
+  let body = '';
+  req.on('data', (chunk) => (body += chunk));
+  req.on('end', () => {
+    if (req.url !== '/v1/chat/completions') {
+      res.writeHead(404).end();
+      return;
+    }
+    if (req.headers.authorization !== 'Bearer verify-secret') {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'bad api key' } }));
+      return;
+    }
+    const parsed = JSON.parse(body);
+    if (parsed.model !== 'verify-model') {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'unexpected model' } }));
+      return;
+    }
+    const last = parsed.messages[parsed.messages.length - 1]?.content ?? '';
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: `mock-ai: ${last}`
+            }
+          }
+        ]
+      })
+    );
+  });
+});
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function main() {
+  const providerPort = await freePort();
+  await new Promise((r) => mockProvider.listen(providerPort, '127.0.0.1', r));
+  const port = await freePort();
+  const dataDir = mkdtempSync(join(tmpdir(), 'wor-verify-'));
+  const base = `http://127.0.0.1:${port}`;
+  const server = spawn(
+    serverBin,
+    ['--addr', `127.0.0.1:${port}`, '--data-dir', dataDir, '--static-dir', staticDir],
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        WOR_AI_ENABLED: 'true',
+        WOR_AI_BASE_URL: `http://127.0.0.1:${providerPort}/v1/chat/completions`,
+        WOR_AI_MODEL: 'verify-model',
+        WOR_AI_API_KEY_ENV: 'WOR_VERIFY_KEY',
+        WOR_VERIFY_KEY: 'verify-secret'
+      },
+      stdio: ['ignore', 'pipe', 'pipe']
+    }
+  );
+  let serverLog = '';
+  server.stdout.on('data', (d) => (serverLog += d));
+  server.stderr.on('data', (d) => (serverLog += d));
+
+  const steps = [];
+  const check = (name, ok, detail = '') => {
+    steps.push({ name, ok, detail });
+    console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
+    if (!ok) throw new Error(`step failed: ${name} ${detail}`);
+  };
+  const command = async (input) => {
+    const response = await fetch(`${base}/api/commands`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ input })
+    });
+    const body = await response.json();
+    return { status: response.status, ...body };
+  };
+
+  try {
+    let ready = false;
+    for (let i = 0; i < 60; i += 1) {
+      try {
+        const r = await fetch(`${base}/api/health`);
+        if (r.ok) {
+          ready = true;
+          break;
+        }
+      } catch {
+        // server still starting
+      }
+      await sleep(150);
+    }
+    check('server boots and /api/health responds', ready);
+
+    const status = await (await fetch(`${base}/api/status`)).json();
+    check('status reports healthy embedded backends', status.backends.healthy === 3, JSON.stringify(status.backends));
+    check(
+      'AI chat provider is configured and detected',
+      status.ai.chat_configured === true && status.ai.model === 'verify-model',
+      JSON.stringify(status.ai)
+    );
+
+    // Concurrent static/API requests: regression check for Windows non-blocking socket bug.
+    const concurrent = await Promise.all(
+      Array.from({ length: 24 }, (_, i) =>
+        fetch(i % 2 ? `${base}/` : `${base}/api/status`).then((r) => r.status)
+      )
+    );
+    check(
+      '24 concurrent requests succeed (no 400/reset)',
+      concurrent.every((s) => s === 200),
+      concurrent.join(',')
+    );
+
+    const home = await (await fetch(`${base}/`)).text();
+    check('static UI index.html is served', home.includes('<!doctype html>') && home.includes('_app/'));
+    const assetPaths = [...home.matchAll(/(?:href|src)="(\/_app\/[^"]+)"/g)].map((m) => m[1]);
+    const assetStatuses = await Promise.all(assetPaths.map((p) => fetch(`${base}${p}`).then((r) => r.status)));
+    check('all initial UI assets load', assetStatuses.length > 0 && assetStatuses.every((s) => s === 200), assetPaths.length + ' assets');
+
+    const caps = await (await fetch(`${base}/api/capabilities`)).json();
+    const astro = caps.filter((c) => c.capability.startsWith('astro.')).map((c) => c.capability);
+    check(
+      'capabilities include detailed reading',
+      ['astro.reading', 'astro.bazi', 'astro.vedic', 'astro.western', 'astro.humandesign'].every((c) => astro.includes(c)),
+      astro.join(', ')
+    );
+
+    const reading = await command(
+      'run astro.reading {"date":"1992-08-08","time":"16:49","city":"ยะลา","gender":"male"}'
+    );
+    check(
+      'astro.reading computes Yala chart from date+time+city',
+      reading.ok &&
+        reading.data.output.utc === '1992-08-08T09:49:00Z' &&
+        reading.data.output.location.city === 'Yala, Thailand' &&
+        reading.data.output.sections.length === 4,
+      `${reading.data?.output?.utc} ${reading.data?.output?.location?.city}`
+    );
+
+    const math = await command('run math.evaluate expression=6*7');
+    check('rule path: math.evaluate returns 42', math.ok && math.output === '42', math.output);
+
+    const chat = await command('chat สวัสดี --session=verify-chat');
+    check(
+      'real AI path: chat calls OpenAI-compatible provider',
+      chat.ok && chat.output === 'mock-ai: สวัสดี' && chat.data.model === 'verify-model',
+      chat.output
+    );
+    const history = await command('memory show verify-chat');
+    check(
+      'chat messages are persisted in session memory',
+      history.ok && history.data.messages.length === 2 && history.data.messages[0].content === 'สวัสดี',
+      `${history.data?.messages?.length} messages`
+    );
+
+    const renamed = await command('memory rename verify-chat My Chat');
+    check('memory rename works', renamed.ok && renamed.data.title === 'My Chat', renamed.output);
+    const forked = await command('memory fork verify-chat verify-fork');
+    check('memory fork copies messages', forked.ok && forked.data.messages === 2, forked.output);
+    const forkShow = await command('memory show verify-fork');
+    check('forked session is readable', forkShow.ok && forkShow.data.messages.length === 2);
+
+    const shell = await command('run shell.exec command="echo verify-shell-ok"');
+    check(
+      'shell.exec backend runs commands',
+      shell.ok && JSON.stringify(shell.data.output).includes('verify-shell-ok'),
+      shell.output.slice(0, 80)
+    );
+
+    const cleared = await command('memory clear verify-fork');
+    check('memory clear works', cleared.ok && cleared.data.cleared === true, cleared.output);
+
+    console.log(`\nALL ${steps.length} CHECKS PASSED`);
+  } catch (err) {
+    console.error('\nVERIFY FAILED:', err.message);
+    if (serverLog.trim()) console.error('--- server log ---\n' + serverLog);
+    process.exitCode = 1;
+  } finally {
+    server.kill();
+    mockProvider.close();
+    await sleep(200);
+    try {
+      rmSync(dataDir, { recursive: true, force: true });
+    } catch {
+      // best effort cleanup
+    }
+  }
+}
+
+main();

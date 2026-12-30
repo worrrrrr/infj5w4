@@ -342,6 +342,8 @@ impl CoreInner {
             "ai": {
                 "enabled": config.ai.enabled,
                 "command_configured": config.ai.command.is_some(),
+                "chat_configured": config.ai.base_url.is_some() && config.ai.model.is_some(),
+                "model": config.ai.model,
                 "fallback_to_rules": config.ai.fallback_to_rules,
             },
             "backends": {

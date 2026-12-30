@@ -53,6 +53,28 @@ impl AgentCommands {
         }
     }
 
+    fn chat(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        if !ctx.principal.can(Permission::Execute) {
+            return CommandResponse::err(format!(
+                "permission denied: 'chat' requires the 'execute' permission (principal '{}' has role '{}')",
+                ctx.principal.name, ctx.principal.role
+            ));
+        }
+        let message = command.args.join(" ");
+        if message.trim().is_empty() {
+            return CommandResponse::err("missing message. usage: chat <message> [--session=name]");
+        }
+        let session = command
+            .flag("session")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_SESSION);
+        match self.runtime.chat(&message, session) {
+            Ok(report) => CommandResponse::ok_data(report.reply.clone(), to_value(&report)),
+            Err(err) => CommandResponse::err(format!("error: {err}")),
+        }
+    }
+
     fn plan(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
         if !ctx.principal.can(Permission::Read) {
             return CommandResponse::err(format!(
@@ -131,6 +153,11 @@ impl CommandExtension for AgentCommands {
                 "plan <goal>",
                 "Show how the agent would plan a goal without executing it",
             ),
+            CommandSpec::new(
+                "chat",
+                "chat <message> [--session=name]",
+                "Chat with the configured OpenAI-compatible AI model",
+            ),
         ]
     }
 
@@ -138,6 +165,7 @@ impl CommandExtension for AgentCommands {
         match command.name.as_str() {
             "ask" => Some(self.ask(ctx, command)),
             "plan" => Some(self.plan(ctx, command)),
+            "chat" => Some(self.chat(ctx, command)),
             _ => None,
         }
     }

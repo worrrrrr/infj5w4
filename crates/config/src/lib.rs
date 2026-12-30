@@ -86,6 +86,17 @@ pub struct AiConfig {
     /// Fall back to the deterministic rule planner if the external planner
     /// fails or returns an invalid plan.
     pub fallback_to_rules: bool,
+    /// OpenAI-compatible chat completions endpoint (e.g.
+    /// `https://api.groq.com/openai/v1/chat/completions`).
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// Chat model id sent to the endpoint.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Name of the environment variable holding the API key. The key itself is
+    /// never persisted in the config file.
+    #[serde(default)]
+    pub api_key_env: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -163,6 +174,9 @@ impl Default for AiConfig {
             timeout_ms: 30_000,
             session_window: 20,
             fallback_to_rules: true,
+            base_url: None,
+            model: None,
+            api_key_env: None,
         }
     }
 }
@@ -302,6 +316,15 @@ impl Config {
             self.ai.command = Some(command);
             self.ai.enabled = true;
         }
+        if let Some(base_url) = env_non_empty("WOR_AI_BASE_URL") {
+            self.ai.base_url = Some(base_url);
+        }
+        if let Some(model) = env_non_empty("WOR_AI_MODEL") {
+            self.ai.model = Some(model);
+        }
+        if let Some(key_env) = env_non_empty("WOR_AI_API_KEY_ENV") {
+            self.ai.api_key_env = Some(key_env);
+        }
         Ok(())
     }
 
@@ -356,6 +379,20 @@ impl Config {
             {
                 return Err(ConfigError::Validation(
                     "ai.command must not be empty when set".to_string(),
+                ));
+            }
+            if let Some(base_url) = &self.ai.base_url
+                && !(base_url.starts_with("http://") || base_url.starts_with("https://"))
+            {
+                return Err(ConfigError::Validation(
+                    "ai.base_url must start with http:// or https://".to_string(),
+                ));
+            }
+            if let Some(model) = &self.ai.model
+                && model.trim().is_empty()
+            {
+                return Err(ConfigError::Validation(
+                    "ai.model must not be empty when set".to_string(),
                 ));
             }
         }
@@ -454,6 +491,24 @@ impl Config {
             "ai.timeout_ms" => Value::from(self.ai.timeout_ms),
             "ai.session_window" => Value::from(self.ai.session_window),
             "ai.fallback_to_rules" => Value::Bool(self.ai.fallback_to_rules),
+            "ai.base_url" => self
+                .ai
+                .base_url
+                .clone()
+                .map(Value::String)
+                .unwrap_or(Value::Null),
+            "ai.model" => self
+                .ai
+                .model
+                .clone()
+                .map(Value::String)
+                .unwrap_or(Value::Null),
+            "ai.api_key_env" => self
+                .ai
+                .api_key_env
+                .clone()
+                .map(Value::String)
+                .unwrap_or(Value::Null),
             "server.addr" => Value::String(self.server.addr.clone()),
             "server.static_dir" => self
                 .server
@@ -563,6 +618,48 @@ impl Config {
                     })?;
                 candidate.ai.fallback_to_rules = value;
                 Value::Bool(value)
+            }
+            "ai.base_url" => {
+                let value = raw.trim();
+                candidate.ai.base_url = if value.is_empty() {
+                    None
+                } else {
+                    Some(value.to_string())
+                };
+                candidate
+                    .ai
+                    .base_url
+                    .clone()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null)
+            }
+            "ai.model" => {
+                let value = raw.trim();
+                candidate.ai.model = if value.is_empty() {
+                    None
+                } else {
+                    Some(value.to_string())
+                };
+                candidate
+                    .ai
+                    .model
+                    .clone()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null)
+            }
+            "ai.api_key_env" => {
+                let value = raw.trim();
+                candidate.ai.api_key_env = if value.is_empty() {
+                    None
+                } else {
+                    Some(value.to_string())
+                };
+                candidate
+                    .ai
+                    .api_key_env
+                    .clone()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null)
             }
             "server.addr" => {
                 let value = raw.trim().to_string();

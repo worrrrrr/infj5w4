@@ -49,6 +49,15 @@ pub struct RunReport {
     pub ok: bool,
 }
 
+/// Result of a free-form AI chat completion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatReport {
+    pub message: String,
+    pub reply: String,
+    pub model: String,
+    pub session: String,
+}
+
 fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         text.to_string()
@@ -136,6 +145,77 @@ impl AgentRuntime {
             }
         }
         Ok(rule_plan(goal, &available, Some(&today)))
+    }
+
+    /// Send a free-form message to the configured OpenAI-compatible chat
+    /// model and record both sides of the exchange in session memory.
+    pub fn chat(&self, message: &str, session: &str) -> Result<ChatReport, AgentError> {
+        let message = message.trim();
+        if message.is_empty() {
+            return Err(AgentError::Planning(
+                "message must not be empty".to_string(),
+            ));
+        }
+        let core = self.core()?;
+        let config = core.config();
+        if !crate::llm::chat_configured(&config.ai) {
+            return Err(AgentError::Planning(
+                "AI chat is not configured: set ai.base_url, ai.model, ai.api_key_env and ai.enabled=true"
+                    .to_string(),
+            ));
+        }
+        core.context().append(session, MessageRole::User, message)?;
+        let recent = core
+            .context()
+            .recent(session, config.ai.session_window.max(1));
+        let available: Vec<String> = core
+            .capabilities()
+            .into_iter()
+            .map(|info| info.capability.as_str().to_string())
+            .collect();
+        let system = format!(
+            "You are WOR, a helpful AI assistant inside the WOR workspace. Answer in the user's language. Be concise, accurate and useful. Today (UTC): {}. WOR capabilities available to the user: {}.",
+            today_utc(),
+            available.join(", ")
+        );
+        let mut messages: Vec<(String, String)> = vec![("system".to_string(), system)];
+        for item in recent {
+            let role = match item.role {
+                MessageRole::Assistant => "assistant",
+                MessageRole::System => "system",
+                MessageRole::User | MessageRole::Tool => "user",
+            };
+            messages.push((role.to_string(), item.content));
+        }
+        let reply = crate::llm::complete(&config.ai, &messages).map_err(AgentError::Planning)?;
+        let model = config.ai.model.clone().unwrap_or_default();
+        core.context().append_with_metadata(
+            session,
+            MessageRole::Assistant,
+            reply.clone(),
+            Some(json!({
+                "agent": true,
+                "planner": "llm",
+                "model": model,
+                "ok": true,
+            })),
+        )?;
+        core.publish_event(
+            wor_event::EventKind::AgentRunCompleted,
+            json!({
+                "goal": message,
+                "session": session,
+                "planner": "llm",
+                "model": model,
+                "steps": 0,
+            }),
+        );
+        Ok(ChatReport {
+            message: message.to_string(),
+            reply,
+            model,
+            session: session.to_string(),
+        })
     }
 
     /// Plan and execute `goal`, recording both sides of the exchange in the

@@ -252,6 +252,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --no-fail-fast
 ```
 
+End-to-end workspace checker (starts a mock AI provider + real `wor-server` and asserts 16 steps):
+
+```sh
+cargo build -p wor-web --bin wor-server
+node scripts/verify-workspace.mjs
+```
+
+See `docs/FEATURES.md` for the reference-app reverse-engineering notes and feature checklist.
+
 Web UI checks:
 
 ```sh

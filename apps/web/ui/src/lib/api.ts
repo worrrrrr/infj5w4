@@ -100,7 +100,13 @@ export interface WorStatus {
 	data_dir: string;
 	config_path: string;
 	scheduler: { workers: number; task_timeout_ms: number };
-	ai: { enabled: boolean; command_configured: boolean; fallback_to_rules: boolean };
+	ai: {
+		enabled: boolean;
+		command_configured: boolean;
+		chat_configured?: boolean;
+		model?: string | null;
+		fallback_to_rules: boolean;
+	};
 	backends: { total: number; healthy: number; degraded: number; unhealthy: number; unknown: number };
 	capabilities: number;
 	tasks: { total: number };

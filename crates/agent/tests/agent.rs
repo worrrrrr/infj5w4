@@ -3,8 +3,11 @@
 //! The external planner path is exercised with a real child process
 //! (`wor-planner-fixture`, built from tests/fixtures/planner.rs), not a mock.
 
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::sync::Arc;
-use std::time::Instant;
+use std::thread;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use wor_agent::{AgentError, AgentRuntime};
 use wor_command::CommandContext;
@@ -592,4 +595,81 @@ fn runtime_requires_a_live_core() {
     assert!(matches!(err, AgentError::CoreUnavailable), "{err:?}");
     let err = agent.run("calculate 1 + 1", "default").unwrap_err();
     assert!(matches!(err, AgentError::CoreUnavailable), "{err:?}");
+}
+
+#[test]
+fn chat_command_calls_openai_compatible_provider_and_records_history() {
+    let (core, _agent, _dir) = setup();
+    let unconfigured = run_line(&core, "chat hello --session=no-ai");
+    assert!(!unconfigured.ok);
+    assert!(
+        unconfigured.output.contains("not configured"),
+        "{}",
+        unconfigured.output
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).unwrap();
+        assert!(request_line.starts_with("POST /v1/chat/completions"));
+        let mut content_length = 0usize;
+        loop {
+            let mut header = String::new();
+            if reader.read_line(&mut header).unwrap() == 0 {
+                break;
+            }
+            let trimmed = header.trim_end();
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = trimmed.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                content_length = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0u8; content_length];
+        reader.read_exact(&mut body).unwrap();
+        let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(request["model"], "mock-chat-model");
+        let messages = request["messages"].as_array().unwrap();
+        assert!(messages.iter().any(|m| m["content"] == "hello real ai"));
+        let response_body = serde_json::json!({
+            "choices": [{"message": {"role": "assistant", "content": "สวัสดีจากโมเดลจริง"}}]
+        })
+        .to_string();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            response_body.len(),
+            response_body
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+        stream.flush().unwrap();
+    });
+
+    core.set_config_value("ai.base_url", &format!("http://{addr}/v1/chat/completions"))
+        .unwrap();
+    core.set_config_value("ai.model", "mock-chat-model")
+        .unwrap();
+    core.set_config_value("ai.api_key_env", "PATH").unwrap();
+    core.set_config_value("ai.enabled", "true").unwrap();
+    let response = run_line(&core, "chat hello real ai --session=chat-test");
+    server.join().unwrap();
+    assert!(response.ok, "{}", response.output);
+    assert_eq!(response.output, "สวัสดีจากโมเดลจริง");
+    assert_eq!(response.data["reply"], "สวัสดีจากโมเดลจริง");
+    assert_eq!(response.data["model"], "mock-chat-model");
+    let session = core.context().session("chat-test").unwrap();
+    assert_eq!(session.messages.len(), 2);
+    assert_eq!(session.messages[0].role, MessageRole::User);
+    assert_eq!(session.messages[0].content, "hello real ai");
+    assert_eq!(session.messages[1].role, MessageRole::Assistant);
+    assert_eq!(session.messages[1].content, "สวัสดีจากโมเดลจริง");
 }

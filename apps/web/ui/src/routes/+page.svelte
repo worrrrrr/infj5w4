@@ -164,7 +164,7 @@
 	let chatMessages = $state<ChatMessage[]>([]);
 	let chatInput = $state('');
 	let chatMode = $state<'ask' | 'plan'>('ask');
-	let chatModel = $state('rules');
+	let chatModel = $state('auto');
 	let chatSession = $state('web');
 	let chatBusy = $state(false);
 	let chatError = $state<string | null>(null);
@@ -652,7 +652,12 @@
 		void scrollChatToBottom();
 		try {
 			const session = chatSession.trim() || 'web';
-			const line = `${chatMode} ${quoteArg(trimmed)} --session=${quoteArg(session)}`;
+			const useAi =
+				chatMode === 'ask' &&
+				chatModel !== 'rules' &&
+				Boolean(status?.ai?.enabled && status?.ai?.chat_configured);
+			const command = chatMode === 'plan' ? 'plan' : useAi ? 'chat' : 'ask';
+			const line = `${command} ${quoteArg(trimmed)} --session=${quoteArg(session)}`;
 			const response = await executeCommand(line);
 			const report =
 				response.data && typeof response.data === 'object' && 'plan' in response.data
@@ -1691,8 +1696,10 @@
 						<label class="tool-select">
 							<span>Model</span>
 							<select bind:value={chatModel} aria-label="Model">
+								<option value="auto">
+									Auto{status?.ai?.model ? ` · ${status.ai.model}` : ''}
+								</option>
 								<option value="rules">WOR Rules</option>
-								<option value="auto">Auto</option>
 							</select>
 						</label>
 					</div>
@@ -1758,7 +1765,15 @@
 									<span>Memory</span><strong>{status.memory.sessions} sessions · {status.memory.messages} msgs</strong>
 								</div>
 								<div class="panel-kv">
-									<span>AI planner</span><strong>{status.ai.enabled ? 'external' : 'rules only'}</strong>
+									<span>AI planner</span><strong>
+										{status.ai.enabled
+											? status.ai.chat_configured
+												? `AI · ${status.ai.model ?? 'model'}`
+												: status.ai.command_configured
+													? 'external'
+													: 'rules only'
+											: 'rules only'}
+									</strong>
 								</div>
 							</div>
 						{/if}
