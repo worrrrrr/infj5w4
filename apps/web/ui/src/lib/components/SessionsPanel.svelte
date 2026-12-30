@@ -11,6 +11,7 @@
 		onnewchat,
 		onrename,
 		onexport,
+		onexportmarkdown,
 		onfork,
 		ontogglearchive,
 		onclear,
@@ -24,6 +25,7 @@
 		onnewchat: () => void;
 		onrename: (title: string) => Promise<boolean>;
 		onexport: () => void;
+		onexportmarkdown?: () => Promise<string>;
 		onfork: () => Promise<void> | void;
 		ontogglearchive: () => void;
 		onclear: () => Promise<void> | void;
@@ -37,6 +39,19 @@
 	let importBusy = $state(false);
 	let importError = $state<string | null>(null);
 	let importNotice = $state<string | null>(null);
+	let exportNotice = $state<string | null>(null);
+	let exportBusy = $state(false);
+
+	async function exportMarkdown(): Promise<void> {
+		if (!onexportmarkdown || exportBusy) return;
+		exportBusy = true;
+		exportNotice = null;
+		try {
+			exportNotice = await onexportmarkdown();
+		} finally {
+			exportBusy = false;
+		}
+	}
 
 	async function onImportFile(event: Event): Promise<void> {
 		const input = event.currentTarget as HTMLInputElement;
@@ -123,6 +138,17 @@
 	</div>
 	<div class="panel-row" style="margin-top: 7px; flex-wrap: wrap">
 		<button type="button" class="panel-btn" onclick={onexport}>Export JSON</button>
+		{#if onexportmarkdown}
+			<button
+				type="button"
+				class="panel-btn session-export-markdown"
+				disabled={exportBusy}
+				aria-label="Export session markdown"
+				onclick={() => void exportMarkdown()}
+			>
+				{exportBusy ? '…' : 'Export MD'}
+			</button>
+		{/if}
 		<button
 			type="button"
 			class="panel-btn"
@@ -160,6 +186,9 @@
 	{/if}
 	{#if importNotice}
 		<p class="muted small" style="margin: 6px 0 0">{importNotice}</p>
+	{/if}
+	{#if exportNotice}
+		<p class="muted small session-export-notice" style="margin: 6px 0 0">{exportNotice}</p>
 	{/if}
 </div>
 

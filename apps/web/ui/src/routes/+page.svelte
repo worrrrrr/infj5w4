@@ -457,6 +457,28 @@
 		URL.revokeObjectURL(url);
 	}
 
+	async function exportCurrentSessionMarkdown(): Promise<string> {
+		const session = chatSession.trim() || 'web';
+		try {
+			const response = await executeCommand(
+				`session export ${quoteArg(session)} --format=markdown`
+			);
+			if (!response.ok) return response.output || 'export markdown failed';
+			const data = response.data as { content?: string } | null;
+			const content = typeof data?.content === 'string' ? data.content : response.output;
+			const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+			const url = URL.createObjectURL(blob);
+			const link = document.createElement('a');
+			link.href = url;
+			link.download = `wor-session-${session}.md`;
+			link.click();
+			URL.revokeObjectURL(url);
+			return `exported markdown · ${content.length} chars · ${session}`;
+		} catch (err) {
+			return errorText(err);
+		}
+	}
+
 	function runPaletteAction(value: string): void {
 		paletteOpen = false;
 		if (value.startsWith('tab:')) {
@@ -1400,6 +1422,7 @@
 							onnewchat={newChat}
 							onrename={renameCurrentSession}
 							onexport={exportCurrentSession}
+							onexportmarkdown={exportCurrentSessionMarkdown}
 							onfork={() => void forkCurrentSession()}
 							ontogglearchive={toggleArchiveCurrent}
 							onclear={() => void clearCurrentSession()}

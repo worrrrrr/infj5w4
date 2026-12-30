@@ -120,7 +120,15 @@ if (full) {
   // retry; a genuine failure still fails the gate on the second run.
   let tests = run('cargo', ['test', '--workspace', '--no-fail-fast'], { timeout: 600_000 });
   if (tests.status !== 0) {
+    const firstFailure = String(tests.stdout || '')
+      .split(/\r?\n/)
+      .filter((line) => /^test .* FAILED$|^---- .* stdout ----|panicked at/.test(line.trim()))
+      .slice(0, 6)
+      .join(' | ');
     tests = run('cargo', ['test', '--workspace', '--no-fail-fast'], { timeout: 600_000 });
+    if (tests.status === 0 && firstFailure) {
+      console.error(`note: cargo test passed on retry (first attempt: ${firstFailure})`);
+    }
   }
   gates.rust_tests = tests.status === 0;
   let passed = 0;

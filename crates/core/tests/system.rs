@@ -3732,3 +3732,119 @@ fn git_log_branches_and_checkout_in_temp_repo() {
     assert!(!empty_checkout.ok);
     core.shutdown().unwrap();
 }
+
+#[test]
+fn session_export_markdown_and_html_formats() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+    core.context()
+        .append(
+            "share-demo",
+            wor_context::MessageRole::User,
+            "hello <b>share</b> & \"friends\" <script>alert(1)</script>",
+        )
+        .unwrap();
+    core.context()
+        .append_with_metadata(
+            "share-demo",
+            wor_context::MessageRole::Assistant,
+            "reply with usage",
+            Some(json!({
+                "model": "gpt-4o-mini",
+                "usage": {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17}
+            })),
+        )
+        .unwrap();
+    core.context()
+        .set_title("share-demo", "Share Demo")
+        .unwrap();
+
+    let json = core.execute_line(&ctx, "session export share-demo");
+    assert!(json.ok, "{}", json.output);
+    assert_eq!(json.data["id"], "share-demo");
+
+    let markdown = core.execute_line(&ctx, "session export share-demo --format=markdown");
+    assert!(markdown.ok, "{}", markdown.output);
+    assert_eq!(markdown.data["format"], "markdown");
+    assert_eq!(markdown.data["session"], "share-demo");
+    assert_eq!(markdown.data["messages"], 2);
+    let md = markdown.data["content"].as_str().unwrap();
+    assert_eq!(markdown.data["bytes"], md.len());
+    assert_eq!(markdown.output, md);
+    assert!(md.starts_with("# WOR session: share-demo\n"), "{md}");
+    assert!(md.contains("**Title:** Share Demo"), "{md}");
+    assert!(md.contains("## User · "), "{md}");
+    assert!(md.contains("## Assistant · "), "{md}");
+    assert!(
+        md.contains("hello <b>share</b> & \"friends\" <script>alert(1)</script>"),
+        "{md}"
+    );
+    assert!(
+        md.contains("> model: gpt-4o-mini · tokens: 12+5=17"),
+        "{md}"
+    );
+    assert!(md.contains("reply with usage"), "{md}");
+    assert!(
+        md.trim_end().ends_with("</script>") || md.contains("reply with usage"),
+        "{md}"
+    );
+    let md_alias = core.execute_line(&ctx, "session export share-demo --format=md");
+    assert!(md_alias.ok, "{}", md_alias.output);
+    assert_eq!(md_alias.data["format"], "markdown");
+    assert_eq!(md_alias.data["content"], md);
+
+    let html = core.execute_line(&ctx, "session export share-demo --format=html");
+    assert!(html.ok, "{}", html.output);
+    assert_eq!(html.data["format"], "html");
+    let page = html.data["content"].as_str().unwrap();
+    assert_eq!(html.data["bytes"], page.len());
+    assert_eq!(html.output, page);
+    assert!(page.starts_with("<!doctype html>"), "{page}");
+    assert!(
+        page.contains("<title>WOR session · share-demo</title>"),
+        "{page}"
+    );
+    assert!(page.contains("<h1>Share Demo</h1>"), "{page}");
+    assert!(page.contains("<article class=\"user\">"), "{page}");
+    assert!(page.contains("<article class=\"assistant\">"), "{page}");
+    assert!(
+        page.contains("hello &lt;b&gt;share&lt;/b&gt; &amp; &quot;friends&quot; &lt;script&gt;alert(1)&lt;/script&gt;"),
+        "{page}"
+    );
+    assert!(
+        !page.contains("<b>share</b>"),
+        "raw user HTML must be escaped: {page}"
+    );
+    assert!(
+        !page.contains("<script>alert(1)</script>"),
+        "raw script must be escaped: {page}"
+    );
+    assert!(
+        page.contains("model: gpt-4o-mini · tokens: 12+5=17"),
+        "{page}"
+    );
+    assert!(page.contains("reply with usage"), "{page}");
+    let html_alias = core.execute_line(&ctx, "session export share-demo --format=htm");
+    assert!(html_alias.ok, "{}", html_alias.output);
+    assert_eq!(html_alias.data["format"], "html");
+
+    let unsupported = core.execute_line(&ctx, "session export share-demo --format=pdf");
+    assert!(!unsupported.ok);
+    assert!(
+        unsupported
+            .output
+            .contains("unsupported export format 'pdf'"),
+        "{}",
+        unsupported.output
+    );
+    let missing = core.execute_line(&ctx, "session export missing --format=markdown");
+    assert!(!missing.ok);
+    assert!(
+        missing.output.contains("session 'missing' not found"),
+        "{}",
+        missing.output
+    );
+    core.shutdown().unwrap();
+}

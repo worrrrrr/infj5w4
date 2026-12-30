@@ -1339,6 +1339,39 @@ async function main() {
         exported.output.includes('"messages"'),
       `id=${exported.data?.id} title=${exported.data?.title} messages=${exported.data?.messages?.length}`
     );
+    const exportedMd = await command('session export verify-chat --format=markdown');
+    const exportedHtml = await command('session export verify-chat --format=html');
+    const exportedMdContent = exportedMd.data?.content ?? '';
+    const exportedHtmlContent = exportedHtml.data?.content ?? '';
+    check(
+      'session export --format=markdown|html renders transcript with metadata and escaped HTML',
+      exportedMd.ok &&
+        exportedMd.data?.format === 'markdown' &&
+        exportedMd.data?.session === 'verify-chat' &&
+        exportedMd.data?.messages === 4 &&
+        exportedMd.data?.bytes === Buffer.byteLength(exportedMdContent, 'utf8') &&
+        exportedMd.output === exportedMdContent &&
+        exportedMdContent.startsWith('# WOR session: verify-chat') &&
+        exportedMdContent.includes('**Title:** My Chat') &&
+        exportedMdContent.includes('## User · ') &&
+        exportedMdContent.includes('## Assistant · ') &&
+        exportedHtml.ok &&
+        exportedHtml.data?.format === 'html' &&
+        exportedHtml.data?.bytes === Buffer.byteLength(exportedHtmlContent, 'utf8') &&
+        exportedHtmlContent.startsWith('<!doctype html>') &&
+        exportedHtmlContent.includes('<article class="user">') &&
+        exportedHtmlContent.includes('<article class="assistant">') &&
+        !exportedHtmlContent.includes('<script>'),
+      `md=${exportedMdContent.length} chars html=${exportedHtmlContent.length} bytes`
+    );
+    const exportedBadFormat = await command('session export verify-chat --format=pdf');
+    check(
+      'session export rejects unsupported formats',
+      !exportedBadFormat.ok &&
+        /unsupported export format 'pdf'/.test(exportedBadFormat.output),
+      exportedBadFormat.output.slice(0, 90)
+    );
+
     const exportedCompact = JSON.stringify(exported.data);
     const imported = await command(
       `session import ${exportedCompact} --session=verify-imported`

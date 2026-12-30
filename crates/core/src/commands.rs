@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use wor_command::{
     Command, CommandContext, CommandResponse, CommandRunner, CommandSpec, format_help, parse_input,
 };
-use wor_context::MessageRole;
+use wor_context::{MessageRole, Session};
 use wor_model::{Capability, Permission, Principal, Role, Task, TaskRequest, TaskStatus};
 
 fn builtin_specs() -> Vec<CommandSpec> {
@@ -137,7 +137,7 @@ fn builtin_specs() -> Vec<CommandSpec> {
         CommandSpec::new(
             "session",
             "session <export|import> ...",
-            "Export a session as JSON or import a session JSON (with --session and --replace)",
+            "Export a session as JSON/Markdown/HTML or import a session JSON (with --session and --replace)",
         ),
         CommandSpec::new(
             "settings",
@@ -227,6 +227,129 @@ fn error_text(task: &Task) -> String {
 }
 
 /// Format Unix milliseconds as `YYYY-MM-DDTHH:MM:SSZ` (UTC).
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn message_role_label(role: MessageRole) -> &'static str {
+    match role {
+        MessageRole::User => "User",
+        MessageRole::Assistant => "Assistant",
+        MessageRole::System => "System",
+        MessageRole::Tool => "Tool",
+    }
+}
+
+fn message_meta_line(metadata: Option<&Value>) -> Option<String> {
+    let metadata = metadata?;
+    let model = metadata.get("model").and_then(Value::as_str);
+    let usage = metadata.get("usage").filter(|value| value.is_object());
+    if model.is_none() && usage.is_none() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if let Some(model) = model.filter(|value| !value.trim().is_empty()) {
+        parts.push(format!("model: {model}"));
+    }
+    if let Some(usage) = usage {
+        let prompt = usage
+            .get("prompt_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let completion = usage
+            .get("completion_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let total = usage
+            .get("total_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(prompt + completion);
+        parts.push(format!("tokens: {prompt}+{completion}={total}"));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+fn render_session_markdown(session: &Session) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("# WOR session: {}\n\n", session.id));
+    if let Some(title) = session
+        .title
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        out.push_str(&format!("**Title:** {title}\n\n"));
+    }
+    out.push_str(&format!(
+        "**Exported:** {} · {} message(s)\n\n---\n\n",
+        format_ts(wor_model::now_ms()),
+        session.messages.len()
+    ));
+    for message in &session.messages {
+        out.push_str(&format!(
+            "## {} · {}\n\n",
+            message_role_label(message.role),
+            format_ts(message.timestamp_ms)
+        ));
+        if let Some(meta) = message_meta_line(message.metadata.as_ref()) {
+            out.push_str(&format!("> {meta}\n\n"));
+        }
+        out.push_str(message.content.trim_end());
+        out.push_str("\n\n");
+    }
+    out.trim_end().to_string() + "\n"
+}
+
+fn render_session_html(session: &Session) -> String {
+    let title = session
+        .title
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(&session.id);
+    let mut out = String::new();
+    out.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n");
+    out.push_str(&format!(
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>WOR session · {}</title>\n",
+        escape_html(&session.id)
+    ));
+    out.push_str(
+        "<style>body{margin:0;background:#0b1120;color:#e2e8f0;font:15px/1.6 system-ui,sans-serif}main{max-width:860px;margin:0 auto;padding:32px 20px}h1{margin:0 0 4px;font-size:1.5rem}header p{margin:0;color:#94a3b8;font-size:.85rem}article{margin:18px 0;padding:14px 16px;border-radius:12px;background:#111c33;border:1px solid #1e293b}article.user{background:#12233f}article.assistant{background:#102a24}.role{font-size:.72rem;letter-spacing:.08em;text-transform:uppercase;color:#8ba3c7}.meta{font-size:.75rem;color:#94a3b8;margin-bottom:6px}pre{white-space:pre-wrap;word-break:break-word;margin:0;font:inherit}</style>\n",
+    );
+    out.push_str("</head>\n<body>\n<main>\n");
+    out.push_str(&format!(
+        "<header><h1>{}</h1><p>session {} · {} message(s) · exported {}</p></header>\n",
+        escape_html(title),
+        escape_html(&session.id),
+        session.messages.len(),
+        escape_html(&format_ts(wor_model::now_ms()))
+    ));
+    for message in &session.messages {
+        let role_class = match message.role {
+            MessageRole::User => "user",
+            MessageRole::Assistant => "assistant",
+            MessageRole::System => "system",
+            MessageRole::Tool => "tool",
+        };
+        out.push_str(&format!(
+            "<article class=\"{role_class}\"><div class=\"role\">{} · {}</div>",
+            message_role_label(message.role),
+            escape_html(&format_ts(message.timestamp_ms))
+        ));
+        if let Some(meta) = message_meta_line(message.metadata.as_ref()) {
+            out.push_str(&format!("<div class=\"meta\">{}</div>", escape_html(&meta)));
+        }
+        out.push_str(&format!(
+            "<pre>{}</pre></article>\n",
+            escape_html(message.content.trim_end())
+        ));
+    }
+    out.push_str("</main>\n</body>\n</html>\n");
+    out
+}
+
 fn format_ts(ms: i64) -> String {
     let secs = ms.div_euclid(1000);
     let days = secs.div_euclid(86_400);
@@ -2256,14 +2379,55 @@ impl Core {
                     return resp;
                 }
                 let Some(id) = command.arg(1) else {
-                    return missing_arg("session export <session>");
+                    return missing_arg("session export <session> [--format=json|markdown|html]");
                 };
+                let format = command
+                    .flag("format")
+                    .unwrap_or("json")
+                    .trim()
+                    .to_ascii_lowercase();
                 match self.context().session(id) {
                     Some(session) => {
-                        let data = to_value(&session);
-                        let text = serde_json::to_string_pretty(&session)
-                            .unwrap_or_else(|_| data.to_string());
-                        CommandResponse::ok_data(text, data)
+                        let canonical = match format.as_str() {
+                            "json" => "json",
+                            "markdown" | "md" => "markdown",
+                            "html" | "htm" => "html",
+                            other => {
+                                return CommandResponse::err(format!(
+                                    "unsupported export format '{other}': supported json, markdown, html"
+                                ));
+                            }
+                        };
+                        match canonical {
+                            "json" => {
+                                let data = to_value(&session);
+                                let text = serde_json::to_string_pretty(&session)
+                                    .unwrap_or_else(|_| data.to_string());
+                                CommandResponse::ok_data(text, data)
+                            }
+                            "markdown" => {
+                                let content = render_session_markdown(&session);
+                                let data = json!({
+                                    "session": session.id,
+                                    "format": "markdown",
+                                    "content": content,
+                                    "bytes": content.len(),
+                                    "messages": session.messages.len(),
+                                });
+                                CommandResponse::ok_data(content, data)
+                            }
+                            _ => {
+                                let content = render_session_html(&session);
+                                let data = json!({
+                                    "session": session.id,
+                                    "format": "html",
+                                    "content": content,
+                                    "bytes": content.len(),
+                                    "messages": session.messages.len(),
+                                });
+                                CommandResponse::ok_data(content, data)
+                            }
+                        }
                     }
                     None => CommandResponse::err(format!("session '{id}' not found")),
                 }

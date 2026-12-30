@@ -1835,6 +1835,24 @@ async function runUiTests(desktopUrl, mcpUrl) {
       'imported session selected',
       15000
     );
+    await click('[aria-label="Export session markdown"]');
+    const markdownExportUi = await waitFor(
+      `(() => {
+        const notice = document.querySelector('.session-export-notice')?.innerText || '';
+        return notice.includes('exported markdown') &&
+          notice.includes('chars') &&
+          notice.includes(${JSON.stringify(importSessionId)})
+          ? notice.slice(0, 110)
+          : false;
+      })()`,
+      'markdown export notice in Sessions tab',
+      15000
+    );
+    check(
+      'headless UI: Sessions tab exports the current session as Markdown',
+      Boolean(markdownExportUi && String(markdownExportUi).includes('exported markdown')),
+      String(markdownExportUi || '')
+    );
     await clickByText('.rail', '[role="tab"]', 'Workspace');
     const importedChat = await waitFor(
       `(() => {
