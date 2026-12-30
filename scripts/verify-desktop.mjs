@@ -190,6 +190,13 @@ function startMockProvider(port) {
         });
         return;
       }
+      if (req.method === 'GET' && req.url === '/auto') {
+        const html =
+          '<!doctype html><html><head><title>Automation UI</title></head><body><h1 id="head">Automation UI page</h1><input id="name" /><button id="go" onclick="document.getElementById(\'out\').textContent = \'hello \' + document.getElementById(\'name\').value">Go</button><div id="out">idle</div><script>window.__loaded = true;</script></body></html>';
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(html);
+        return;
+      }
       if (req.method === 'GET' && req.url === '/v1/models') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ data: [{ id: 'ui-verify-model' }] }));
@@ -1192,6 +1199,58 @@ async function runUiTests(desktopUrl, mcpUrl) {
       'headless UI: Browser tab fetches a URL via browser.fetch and shows title/status',
       browserInfo && browserInfo.title.includes('WOR') && browserInfo.meta.includes('200'),
       String(browserInfo?.title || '').slice(0, 60)
+    );
+
+    // 4c2. Browser automation: evaluate JS on a real headless browser page,
+    // then run fill + click + eval steps from the automation JSON textarea.
+    const autoUrl = `${new URL(mcpUrl).origin}/auto`;
+    await fill('[aria-label="Browser URL"]', autoUrl);
+    await fill('[aria-label="Automation JS"]', "document.title + ' / ' + window.__loaded");
+    await sleep(100);
+    await click('[aria-label="Run JS"]');
+    const jsResultUi = await waitFor(
+      `(() => {
+        const card = document.querySelector('.automation-result');
+        if (!card) return false;
+        const title = card.querySelector('.browser-title')?.textContent || '';
+        const values = Array.from(card.querySelectorAll('.automation-step .automation-value')).map((node) => node.textContent || '');
+        return title.includes('Automation UI') && values.some((value) => value.includes('Automation UI / true'))
+          ? { title, values }
+          : false;
+      })()`,
+      'Run JS automation result',
+      30000
+    );
+    check(
+      'headless UI: Browser tab runs JavaScript on a real headless browser page',
+      Boolean(jsResultUi && jsResultUi.title.includes('Automation UI')),
+      String(jsResultUi?.values?.[0] || '').slice(0, 60)
+    );
+    const autoSteps = JSON.stringify([
+      { type: 'fill', selector: '#name', value: 'WOR' },
+      { type: 'click', selector: '#go' },
+      { type: 'eval', expression: "document.querySelector('#out').textContent" }
+    ]);
+    await fill('[aria-label="Automation steps"]', autoSteps);
+    await sleep(100);
+    await click('[aria-label="Run automation"]');
+    const stepsResultUi = await waitFor(
+      `(() => {
+        const card = document.querySelector('.automation-result');
+        if (!card) return false;
+        const meta = card.querySelector('.browser-meta')?.innerText || '';
+        const values = Array.from(card.querySelectorAll('.automation-step .automation-value')).map((node) => node.textContent || '');
+        return meta.includes('3 action(s)') && values.some((value) => value.includes('hello WOR'))
+          ? { meta, values }
+          : false;
+      })()`,
+      'multi-step automation result',
+      30000
+    );
+    check(
+      'headless UI: Browser tab runs fill + click + eval automation steps in a headless browser',
+      Boolean(stepsResultUi && stepsResultUi.values.some((value) => value.includes('hello WOR'))),
+      String(stepsResultUi?.values?.join(' | ') || '').slice(0, 80)
     );
 
     // 4d. Sessions tab: import a session JSON file and load its messages.

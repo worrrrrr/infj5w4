@@ -9,6 +9,7 @@ use wor_interface::{Backend, BackendError};
 use wor_model::{BackendDescriptor, BackendKind, Capability, HealthReport, Task};
 
 pub const BROWSER_FETCH_CAPABILITY: &str = "browser.fetch";
+pub const BROWSER_AUTOMATE_CAPABILITY: &str = "browser.automate";
 
 const MAX_FETCH_BYTES: usize = 1024 * 1024;
 const DEFAULT_FETCH_BYTES: usize = 256 * 1024;
@@ -31,8 +32,12 @@ impl BrowserBackend {
                 name,
                 env!("CARGO_PKG_VERSION"),
                 kind,
-                "Fetches HTTP(S) pages and returns status, title, readable text and raw content",
-                vec![Capability::new(BROWSER_FETCH_CAPABILITY).expect("valid built-in capability")],
+                "Fetches HTTP(S) pages and drives a headless Chromium browser (navigate, eval JS, click, fill, wait, extract text)",
+                vec![
+                    Capability::new(BROWSER_FETCH_CAPABILITY).expect("valid built-in capability"),
+                    Capability::new(BROWSER_AUTOMATE_CAPABILITY)
+                        .expect("valid built-in capability"),
+                ],
             ),
         }
     }
@@ -44,9 +49,12 @@ impl Backend for BrowserBackend {
     }
 
     fn execute(&self, task: &Task) -> Result<Value, BackendError> {
+        if task.capability.as_str() == BROWSER_AUTOMATE_CAPABILITY {
+            return crate::automation::automate(&task.input, task.timeout_ms);
+        }
         if task.capability.as_str() != BROWSER_FETCH_CAPABILITY {
             return Err(BackendError::unsupported(format!(
-                "{} only supports {BROWSER_FETCH_CAPABILITY}",
+                "{} only supports {BROWSER_FETCH_CAPABILITY} and {BROWSER_AUTOMATE_CAPABILITY}",
                 self.descriptor.id
             )));
         }
@@ -377,6 +385,10 @@ mod tests {
         let err = backend.execute(&task).unwrap_err();
         assert_eq!(err.kind, wor_interface::BackendErrorKind::Unsupported);
         assert_eq!(backend.descriptor().id, "embedded.browser");
-        assert_eq!(backend.descriptor().capabilities.len(), 1);
+        assert_eq!(backend.descriptor().capabilities.len(), 2);
+        let mut task = fetch_task(json!({"url": "http://127.0.0.1:1/"}));
+        task.capability = Capability::new(BROWSER_AUTOMATE_CAPABILITY).unwrap();
+        let err = backend.execute(&task).unwrap_err();
+        assert_eq!(err.kind, wor_interface::BackendErrorKind::InvalidInput);
     }
 }

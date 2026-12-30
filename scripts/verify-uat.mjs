@@ -288,6 +288,15 @@ try {
     })()`);
   const sendChat = async (text) => {
     await fill('#workspace-input', text);
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const ready = await evaluate(`(() => {
+        const input = document.querySelector('#workspace-input');
+        const button = document.querySelector('button.send-button');
+        return Boolean(input && input.value === ${JSON.stringify(text)} && button && !button.disabled);
+      })()`);
+      if (ready) break;
+      await sleep(100);
+    }
     await sleep(120);
     await evaluate(`(() => {
       const button = document.querySelector('button[aria-label="ส่งข้อความ"]');

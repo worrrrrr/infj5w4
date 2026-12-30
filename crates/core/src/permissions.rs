@@ -66,7 +66,7 @@ pub fn capability_allowed(preset: &str, capability: &str) -> bool {
                 || capability.starts_with("files.")
                 || matches!(
                     capability,
-                    "shell.exec" | "browser.fetch" | "document.preview"
+                    "shell.exec" | "browser.fetch" | "browser.automate" | "document.preview"
                 )
         }
     }
@@ -125,8 +125,10 @@ mod tests {
         assert!(capability_allowed("read_only", "astro.reading"));
         assert!(capability_allowed("read_only", "files.read"));
         assert!(capability_allowed("read_only", "browser.fetch"));
+        assert!(!capability_allowed("read_only", "browser.automate"));
         assert!(capability_allowed("read_only", "document.preview"));
         assert!(capability_allowed("workspace_write", "browser.fetch"));
+        assert!(capability_allowed("workspace_write", "browser.automate"));
         assert!(capability_allowed("workspace_write", "document.preview"));
         assert!(!capability_allowed("read_only", "files.write"));
         assert!(!capability_allowed("read_only", "shell.exec"));

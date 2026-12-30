@@ -4,6 +4,7 @@
 //! process arguments into a [`Command`], the TUI/desktop/web console parse
 //! typed lines, and the core executes them against the same [`CommandRunner`].
 
+pub mod automation;
 pub mod browser;
 mod command;
 pub mod document;

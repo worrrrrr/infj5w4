@@ -2675,6 +2675,32 @@ select.panel-input {
 	margin-top: 7px;
 }
 
+.automation-steps {
+	margin-top: 6px;
+	width: 100%;
+	resize: vertical;
+	font-size: 0.74rem;
+	line-height: 1.45;
+}
+
+.automation-steps-list {
+	margin: 8px 0 0;
+	padding-left: 18px;
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+}
+
+.automation-step {
+	font-size: 0.78rem;
+	line-height: 1.4;
+}
+
+.automation-value {
+	margin-left: 6px;
+	word-break: break-word;
+}
+
 .chat-images img {
 	max-width: 170px;
 	max-height: 170px;

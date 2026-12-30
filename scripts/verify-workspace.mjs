@@ -35,6 +35,13 @@ const mockProvider = createServer((req, res) => {
   let body = '';
   req.on('data', (chunk) => (body += chunk));
   req.on('end', () => {
+    if (req.method === 'GET' && req.url === '/auto') {
+      const html =
+        '<!doctype html><html><head><title>Automation Verify</title></head><body><h1 id="head">Headless automation</h1><input id="name" /><button id="go" onclick="document.getElementById(\'out\').textContent = \'hello \' + document.getElementById(\'name\').value">Go</button><div id="out">idle</div><script>window.__loaded = true;</script></body></html>';
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(html);
+      return;
+    }
     if (req.method === 'GET' && req.url === '/page') {
       const html =
         '<!doctype html><html><head><title>WOR Verify Page</title><style>.x{color:red}</style></head><body><h1>Hello browser</h1><script>window.__evil = true</script><p>fetched by backend</p></body></html>';
@@ -1183,6 +1190,60 @@ async function main() {
       'browser.fetch rejects non-http(s) schemes',
       !browserBad.ok && /must start with http:\/\/ or https:\/\//.test(browserBad.output),
       browserBad.output.slice(0, 120)
+    );
+
+    // Browser automation: real headless Edge/Chrome over CDP (eval/fill/click).
+    const automatePayload = {
+      url: `http://127.0.0.1:${providerPort}/auto`,
+      actions: [
+        { type: 'eval', expression: 'window.__loaded === true' },
+        { type: 'fill', selector: '#name', value: 'WOR' },
+        { type: 'click', selector: '#go' },
+        { type: 'eval', expression: "document.querySelector('#out').textContent" }
+      ]
+    };
+    const automated = await command(`run browser.automate ${JSON.stringify(automatePayload)}`);
+    check(
+      'browser.automate navigates, evaluates JS, fills an input, clicks a button and returns action results',
+      automated.ok &&
+        automated.data?.output?.title === 'Automation Verify' &&
+        automated.data?.output?.action_count === 4 &&
+        automated.data?.output?.actions?.[0]?.value === true &&
+        automated.data?.output?.actions?.[3]?.value === 'hello WOR' &&
+        String(automated.data?.output?.text).includes('hello WOR'),
+      `actions=${automated.data?.output?.action_count} out=${automated.data?.output?.actions?.[3]?.value ?? automated.output.slice(0, 120)}`
+    );
+    const automateJsError = await command(
+      `run browser.automate ${JSON.stringify({
+        url: `http://127.0.0.1:${providerPort}/auto`,
+        actions: [{ type: 'eval', expression: "throw new Error('boom-verify')" }]
+      })}`
+    );
+    check(
+      'browser.automate surfaces JavaScript exceptions from the page',
+      !automateJsError.ok && /boom-verify/.test(automateJsError.output),
+      automateJsError.output.slice(0, 120)
+    );
+    const automateBadAction = await command(
+      `run browser.automate ${JSON.stringify({
+        url: `http://127.0.0.1:${providerPort}/auto`,
+        actions: [{ type: 'fly' }]
+      })}`
+    );
+    check(
+      'browser.automate validates action types before launching a browser',
+      !automateBadAction.ok && /unsupported action type/.test(automateBadAction.output),
+      automateBadAction.output.slice(0, 120)
+    );
+    await command('permission set read_only --session=verify-automate-ro');
+    const automateBlocked = await command(
+      `run browser.automate ${JSON.stringify({ url: `http://127.0.0.1:${providerPort}/auto`, actions: [{ type: 'title' }] })} --session=verify-automate-ro`
+    );
+    await command('permission reset --session=verify-automate-ro');
+    check(
+      'read_only permission blocks browser.automate',
+      !automateBlocked.ok && /blocked by read_only/.test(automateBlocked.output),
+      automateBlocked.output.slice(0, 120)
     );
 
     // Skills manager: discover SKILL.md bundles, toggle, install/remove.

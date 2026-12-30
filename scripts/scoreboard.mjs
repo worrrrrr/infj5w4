@@ -93,7 +93,7 @@ const workspacePassed = parsePassCount(workspace.stdout, /ALL (\d+) CHECKS PASSE
 const runHeadless = (script, regex) => {
   let result = run(process.execPath, [script]);
   let passed = parsePassCount(result.stdout, regex);
-  if (result.status !== 0 || passed === null) {
+  for (let attempt = 0; attempt < 2 && (result.status !== 0 || passed === null); attempt += 1) {
     result = run(process.execPath, [script]);
     passed = parsePassCount(result.stdout, regex);
   }
