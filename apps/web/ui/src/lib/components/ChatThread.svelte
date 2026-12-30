@@ -75,6 +75,29 @@
 			</button>
 			<button type="button" onclick={() => onuseprompt('run echo hello from WOR')}>ทดสอบ shell</button>
 		</div>
+		<div class="hero-features" aria-label="Workspace highlights">
+			<div class="hero-feature">
+				<span class="hero-feature-icon" aria-hidden="true">✦</span>
+				<div>
+					<strong>Chat + Vision</strong>
+					<small>Attachments, images, voice input</small>
+				</div>
+			</div>
+			<div class="hero-feature">
+				<span class="hero-feature-icon" aria-hidden="true">▤</span>
+				<div>
+					<strong>Workspace tools</strong>
+					<small>Docs, Browser, Git, Terminal</small>
+				</div>
+			</div>
+			<div class="hero-feature">
+				<span class="hero-feature-icon" aria-hidden="true">◎</span>
+				<div>
+					<strong>Agents + Sync</strong>
+					<small>Teams, MCP, live multi-window</small>
+				</div>
+			</div>
+		</div>
 	</div>
 {:else}
 	<div class="chat-messages">

@@ -88,7 +88,7 @@
 	let density = $state<'comfortable' | 'compact'>('comfortable');
 	let appearanceReady = $state(false);
 	let railWidth = $state(68);
-	let panelWidth = $state(280);
+	let panelWidth = $state(316);
 	let railCollapsed = $state(false);
 	let dragMode = $state<'rail' | 'panel' | null>(null);
 	let dragStartX = 0;
@@ -1533,8 +1533,8 @@
 					</TabsPanel>
 				</Tabs>
 
-				<div class="panel-foot">
-					WOR {status?.version ?? ''} · data {status?.data_dir ?? '—'}
+				<div class="panel-foot" title={status?.data_dir ?? ''}>
+					WOR {status?.version ?? ''} · local workspace
 				</div>
 			</aside>
 		{/if}
