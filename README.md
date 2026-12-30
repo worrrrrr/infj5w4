@@ -130,6 +130,9 @@ cargo run -p wor-desktop --bin wor-desktop -- --check --json
 | `astro.humandesign` | `embedded.astro` | same as above | Detailed Human Design bodygraph: Personality and Design (Sun 88° arc) activations for 13 bodies, 64-gate mapping with line/color/tone/base, complete channels, defined centers, type, strategy, authority, profile, definition, incarnation cross, not-self theme |
 | `astro.reading` | `embedded.astro` | same as `astro.bazi` (accepts all options) | Combined detailed reading of BaZi, Vedic, Western and Human Design with structured charts plus Thai interpretation sections; also exposed as the **ดูดวง / Reading** tab in the web UI and desktop app |
 | `shell.exec` | `embedded.shell` | `{"command": "..."}` | Runs a shell command with captured stdout/stderr |
+| `files.list` | `embedded.files` | `{"path": ".", "root": "optional workspace dir"}` | Lists workspace entries (dirs first, hides `.git`/`node_modules`/`target` by default) |
+| `files.read` | `embedded.files` | `{"path": "README.md", "max_bytes": 262144}` | Reads a text file (binary detection, truncation flag); path traversal is rejected |
+| `files.write` | `embedded.files` | `{"path": "notes/todo.txt", "content": "..."}` | Writes a UTF-8 file inside the workspace, creating parent directories |
 
 Detailed reading inputs are simple: pass `date` (`YYYY-MM-DD`), `time` (`HH:MM`) and `city` (a Thai province or major world city). The built-in lookup covers all 77 Thai provinces plus major cities worldwide with approximate coordinates and IANA time zones (DST-aware via `chrono-tz`). You can still pass explicit ISO datetimes with UTC offsets and `latitude`/`longitude` for full control, or `timezone` / `utc_offset_minutes` to override the city timezone. If no location can be resolved, 0°/0° is assumed and `location.assumed = true`.
 
@@ -165,6 +168,8 @@ token create|list|revoke ...        Manage API tokens (admin)
 memory sessions|show|rename|fork|clear ...  Inspect, rename, fork or clear agent memory
 ask <goal> [--session=name]         Plan and execute a goal with the agent
 plan <goal>                         Show the agent's plan without executing
+chat <message> [--session=] [--model=] [--effort=]  Chat with an OpenAI-compatible model
+models                              List models from the configured AI provider
 version | whoami                    Version and current principal
 tui                                 Interactive terminal interface
 serve                               Start the HTTP/JSON API and web UI server
@@ -174,11 +179,13 @@ serve                               Start the HTTP/JSON API and web UI server
 
 The Svelte web UI provides a three-column workspace modeled after modern agent desktops:
 
-- **Left rail** — Workspace, ดูดวง / Reading, Command, Tasks (badge), Capabilities, Backends, Events, Overview; collapsible and resizable with persisted widths.
-- **Workspace chat** — conversation history per session, plan steps, copy / regenerate message actions, `Mode` (Ask / Plan) and `Model` (WOR Rules / Auto) selectors, prompt chips and new-chat button.
-- **Side panel** — Context (system status, appearance themes, quick actions, API token), Sessions (search, rename, fork, archive, export JSON, clear), Terminal (`shell.exec` with command history), and Events.
+- **Left rail** — Workspace, ดูดวง / Reading, Command, Tasks (badge = currently queued/running tasks only, hidden when idle), Capabilities, Backends, Events, Overview; collapsible and resizable with persisted widths.
+- **Workspace chat** — conversation history per session, plan steps, copy / regenerate message actions, prompt chips and attachments. `Mode` is `Build` (execute tools with the rules planner), `Chat` (real OpenAI-compatible model) or `Plan` (plan only, no execution). `Model` is populated from the provider's real `GET /models` catalog and `Effort` (`Auto`/`Low`/`Medium`/`High`) is sent as `reasoning_effort` to the provider.
+- **Composer `+` menu** — `Add`: File (attach a text file ≤ 256 KB into the message), Plan mode (toggle, with a blue Plan chip), New chat; `Commands`: Models (refresh catalog), Export JSON, Clear, Status.
+- **Side panel** — Context (system status, appearance themes, quick actions, API token), Sessions (search, rename, fork, archive, export JSON, clear), **Files** (workspace folder picker, directory navigation, text preview, editor with Save/Reset backed by `files.list`/`files.read`/`files.write`), Terminal (`shell.exec` with command history), and Events.
 - **Command palette** — `Ctrl/Cmd+K` to jump to any page/session or run actions (new chat, focus composer, refresh, toggle side panel).
 - **Themes** — Ocean, Violet, Emerald and Sunset accent presets persisted in `localStorage`.
+- **Structure** — the UI is split into Svelte components under `apps/web/ui/src/lib/components/` (`Composer`, `ChatThread`, `ReadingPanel`, `FilesPanel`, `TerminalPanel`, `ContextPanel`, `SessionsPanel`, `CommandPanel`, `OverviewPanel`, `CommandPalette`) plus utilities `#lib/types.ts` and `#lib/format.ts`; `routes/+page.svelte` keeps layout, state and API orchestration.
 
 ## HTTP API
 
@@ -252,7 +259,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --no-fail-fast
 ```
 
-End-to-end workspace checker (starts a mock AI provider + real `wor-server` and asserts 20 steps, including the files backend):
+End-to-end workspace checker (starts a mock AI provider + real `wor-server` and asserts 22 steps, including model catalog/overrides and the files backend):
 
 ```sh
 cargo build -p wor-web --bin wor-server

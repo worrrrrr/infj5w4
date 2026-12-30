@@ -62,15 +62,41 @@ impl AgentCommands {
         }
         let message = command.args.join(" ");
         if message.trim().is_empty() {
-            return CommandResponse::err("missing message. usage: chat <message> [--session=name]");
+            return CommandResponse::err(
+                "missing message. usage: chat <message> [--session=name] [--model=id] [--effort=low|medium|high]",
+            );
         }
         let session = command
             .flag("session")
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(DEFAULT_SESSION);
-        match self.runtime.chat(&message, session) {
+        let options = crate::ChatOptions {
+            model: command.flag("model").map(str::to_string),
+            reasoning_effort: command.flag("effort").map(str::to_string),
+        };
+        match self.runtime.chat_with(&message, session, &options) {
             Ok(report) => CommandResponse::ok_data(report.reply.clone(), to_value(&report)),
+            Err(err) => CommandResponse::err(format!("error: {err}")),
+        }
+    }
+
+    fn models(&self, ctx: &CommandContext, _command: &Command) -> CommandResponse {
+        if !ctx.principal.can(Permission::Read) {
+            return CommandResponse::err(format!(
+                "permission denied: 'models' requires the 'read' permission (principal '{}' has role '{}')",
+                ctx.principal.name, ctx.principal.role
+            ));
+        }
+        match self.runtime.list_models() {
+            Ok(report) => {
+                let mut text = format!("default: {}\n", report.default);
+                for model in &report.models {
+                    let marker = if model == &report.default { "*" } else { " " };
+                    text.push_str(&format!("{marker} {model}\n"));
+                }
+                CommandResponse::ok_data(text.trim_end().to_string(), to_value(&report))
+            }
             Err(err) => CommandResponse::err(format!("error: {err}")),
         }
     }
@@ -155,8 +181,13 @@ impl CommandExtension for AgentCommands {
             ),
             CommandSpec::new(
                 "chat",
-                "chat <message> [--session=name]",
+                "chat <message> [--session=name] [--model=id] [--effort=level]",
                 "Chat with the configured OpenAI-compatible AI model",
+            ),
+            CommandSpec::new(
+                "models",
+                "models",
+                "List models available from the configured AI provider",
             ),
         ]
     }
@@ -166,6 +197,7 @@ impl CommandExtension for AgentCommands {
             "ask" => Some(self.ask(ctx, command)),
             "plan" => Some(self.plan(ctx, command)),
             "chat" => Some(self.chat(ctx, command)),
+            "models" => Some(self.models(ctx, command)),
             _ => None,
         }
     }

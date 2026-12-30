@@ -1,0 +1,124 @@
+<script lang="ts">
+	import { formatCompact, stateClass } from '#lib/api.ts';
+	import type { ChatMessage } from '#lib/types.ts';
+
+	let {
+		loaded,
+		messages,
+		busy,
+		copiedMessageId,
+		oncopy,
+		onregenerate,
+		onuseprompt
+	}: {
+		loaded: boolean;
+		messages: ChatMessage[];
+		busy: boolean;
+		copiedMessageId: string | null;
+		oncopy: (message: ChatMessage) => void;
+		onregenerate: (messageId: string) => void;
+		onuseprompt: (prompt: string) => void;
+	} = $props();
+</script>
+
+{#if !loaded}
+	<div class="chat-loading">กำลังโหลดประวัติการสนทนา…</div>
+{:else if messages.length === 0}
+	<div class="empty-chat">
+		<div class="empty-orb" aria-hidden="true">✦</div>
+		<span class="empty-kicker">WOR Workspace</span>
+		<h2>วันนี้อยากให้ช่วยอะไร?</h2>
+		<p>ถามเป็นภาษาธรรมชาติได้เลย — คำนวณ วางแผน ตรวจสอบระบบ หรือเลือกดูดวงจากวันเกิด</p>
+		<div class="prompt-chips">
+			<button type="button" onclick={() => onuseprompt('calculate 6 * 7')}>คำนวณ 6 × 7</button>
+			<button type="button" onclick={() => onuseprompt('what is the moon phase on 2024-04-08?')}>
+				ดวงจันทร์ 8 เม.ย. 2024
+			</button>
+			<button type="button" onclick={() => onuseprompt('run echo hello from WOR')}>ทดสอบ shell</button>
+		</div>
+	</div>
+{:else}
+	<div class="chat-messages">
+		{#each messages as message (message.id)}
+			<div class="chat-row {message.role}">
+				{#if message.role === 'assistant'}
+					<div class="avatar assistant" aria-hidden="true">W</div>
+				{/if}
+				<div class="bubble-wrap">
+					<div class="chat-bubble {message.role} {message.ok === false ? 'failed' : ''}">
+						<pre class="chat-text">{message.content}</pre>
+						{#if message.report}
+							<div class="chat-plan">
+								<div class="chat-plan-meta">
+									<span class="badge {stateClass(message.report.ok ? 'succeeded' : 'failed')}">
+										{message.report.ok ? 'สำเร็จ' : 'ไม่ครบทุกขั้นตอน'}
+									</span>
+									<span class="badge">planner: {message.report.plan.planner}</span>
+									<span class="badge">session: {message.report.session}</span>
+								</div>
+								{#if message.report.steps.length > 0}
+									<div class="chat-steps">
+										{#each message.report.steps as step, index (index)}
+											<div class="chat-step">
+												<span class="chat-step-index">{index + 1}</span>
+												<span class="badge {stateClass(step.status ?? (step.ok ? 'succeeded' : 'failed'))}">
+													{step.status ?? (step.ok ? 'ok' : 'failed')}
+												</span>
+												<code>{step.step.capability}</code>
+												<span class="muted small">{formatCompact(step.step.input)}</span>
+											</div>
+										{/each}
+									</div>
+								{/if}
+								{#if message.report.plan.unresolved.length > 0}
+									<div class="banner-info">
+										ยังไม่เข้าใจ: {message.report.plan.unresolved.join('; ')}
+									</div>
+								{/if}
+								{#if message.report.plan.fallback_reason}
+									<div class="banner-info">
+										External planner ใช้ไม่ได้ ({message.report.plan.fallback_reason}) — ใช้ rule planner แทน
+									</div>
+								{/if}
+							</div>
+						{/if}
+					</div>
+					<div class="chat-actions">
+						{#if message.role === 'assistant'}
+							<button type="button" title="คัดลอกคำตอบ" onclick={() => oncopy(message)}>
+								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+									<rect x="9" y="9" width="11" height="11" rx="2" />
+									<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+								</svg>
+								{copiedMessageId === message.id ? 'คัดลอกแล้ว' : 'คัดลอก'}
+							</button>
+							<button
+								type="button"
+								title="สร้างคำตอบใหม่"
+								disabled={busy}
+								onclick={() => onregenerate(message.id)}
+							>
+								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+									<path d="M21 12a9 9 0 1 1-3-6.7" />
+									<path d="M21 3v6h-6" />
+								</svg>
+								สร้างใหม่
+							</button>
+						{/if}
+					</div>
+				</div>
+				{#if message.role === 'user'}
+					<div class="avatar user" aria-hidden="true">You</div>
+				{/if}
+			</div>
+		{/each}
+		{#if busy}
+			<div class="chat-row assistant">
+				<div class="avatar assistant" aria-hidden="true">W</div>
+				<div class="typing-bubble" aria-label="กำลังคิด">
+					<span></span><span></span><span></span>
+				</div>
+			</div>
+		{/if}
+	</div>
+{/if}

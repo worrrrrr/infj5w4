@@ -55,7 +55,16 @@ pub struct ChatReport {
     pub message: String,
     pub reply: String,
     pub model: String,
+    pub reasoning_effort: Option<String>,
     pub session: String,
+}
+
+/// Model catalog reported by the configured AI provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelReport {
+    pub models: Vec<String>,
+    pub default: String,
+    pub base_url: String,
 }
 
 fn truncate_chars(text: &str, max: usize) -> String {
@@ -147,9 +156,38 @@ impl AgentRuntime {
         Ok(rule_plan(goal, &available, Some(&today)))
     }
 
+    /// Fetch the model catalog from the configured OpenAI-compatible provider.
+    pub fn list_models(&self) -> Result<ModelReport, AgentError> {
+        let core = self.core()?;
+        let config = core.config();
+        if !crate::llm::chat_configured(&config.ai) {
+            return Err(AgentError::Planning(
+                "AI chat is not configured: set ai.base_url, ai.model, ai.api_key_env and ai.enabled=true"
+                    .to_string(),
+            ));
+        }
+        let models = crate::llm::list_models(&config.ai).map_err(AgentError::Planning)?;
+        Ok(ModelReport {
+            models,
+            default: config.ai.model.clone().unwrap_or_default(),
+            base_url: config.ai.base_url.clone().unwrap_or_default(),
+        })
+    }
+
     /// Send a free-form message to the configured OpenAI-compatible chat
     /// model and record both sides of the exchange in session memory.
     pub fn chat(&self, message: &str, session: &str) -> Result<ChatReport, AgentError> {
+        self.chat_with(message, session, &crate::llm::ChatOptions::default())
+    }
+
+    /// Like [`chat`](Self::chat) with a per-request model override and
+    /// optional reasoning effort.
+    pub fn chat_with(
+        &self,
+        message: &str,
+        session: &str,
+        options: &crate::llm::ChatOptions,
+    ) -> Result<ChatReport, AgentError> {
         let message = message.trim();
         if message.is_empty() {
             return Err(AgentError::Planning(
@@ -168,15 +206,9 @@ impl AgentRuntime {
         let recent = core
             .context()
             .recent(session, config.ai.session_window.max(1));
-        let available: Vec<String> = core
-            .capabilities()
-            .into_iter()
-            .map(|info| info.capability.as_str().to_string())
-            .collect();
         let system = format!(
-            "You are WOR, a helpful AI assistant inside the WOR workspace. Answer in the user's language. Be concise, accurate and useful. Today (UTC): {}. WOR capabilities available to the user: {}.",
-            today_utc(),
-            available.join(", ")
+            "You are WOR, a helpful AI assistant inside the WOR workspace. Answer in the user's language. Be concise, accurate and useful. Today (UTC): {}. This is a plain text conversation: answer directly and do not call tools, functions or emit tool-call syntax.",
+            today_utc()
         );
         let mut messages: Vec<(String, String)> = vec![("system".to_string(), system)];
         for item in recent {
@@ -187,8 +219,25 @@ impl AgentRuntime {
             };
             messages.push((role.to_string(), item.content));
         }
-        let reply = crate::llm::complete(&config.ai, &messages).map_err(AgentError::Planning)?;
-        let model = config.ai.model.clone().unwrap_or_default();
+        let model = options
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| config.ai.model.clone().unwrap_or_default());
+        let reasoning_effort = options
+            .reasoning_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("auto"))
+            .map(str::to_string);
+        let effective = crate::llm::ChatOptions {
+            model: Some(model.clone()),
+            reasoning_effort: reasoning_effort.clone(),
+        };
+        let reply = crate::llm::complete_with(&config.ai, &messages, &effective)
+            .map_err(AgentError::Planning)?;
         core.context().append_with_metadata(
             session,
             MessageRole::Assistant,
@@ -197,6 +246,7 @@ impl AgentRuntime {
                 "agent": true,
                 "planner": "llm",
                 "model": model,
+                "reasoning_effort": reasoning_effort,
                 "ok": true,
             })),
         )?;
@@ -207,6 +257,7 @@ impl AgentRuntime {
                 "session": session,
                 "planner": "llm",
                 "model": model,
+                "reasoning_effort": reasoning_effort,
                 "steps": 0,
             }),
         );
@@ -214,6 +265,7 @@ impl AgentRuntime {
             message: message.to_string(),
             reply,
             model,
+            reasoning_effort,
             session: session.to_string(),
         })
     }

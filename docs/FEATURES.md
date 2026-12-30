@@ -15,8 +15,8 @@ Evidence bundles from REA CLI inspection are saved under the system temp directo
 | 2 | Collapsible 56px navigation rail with icons, task badge, help/settings (DeepSeek `sidebar`, OpenCode sidebar) | ui-sdk vertical `Tabs` rail, collapse toggle, persisted state | Done | Browser check (`collapsed: true`) |
 | 3 | Resizable sidebars with persisted widths (DeepSeek `layout` drag handles) | `.resize-handle` pointer drag for rail and side panel, `localStorage` persistence | Done | Code + build; manual drag check |
 | 4 | Workspace chat with session history, user/assistant bubbles, plan steps (DeepSeek `chat`, `conversation`) | `Workspace` tab loads `memory show <session>`, bubbles, copy/regenerate, plan step cards, typing state | Done | Browser check: `calculate 2+2` → `math.evaluate — succeeded: 4` |
-| 5 | Composer with new chat, Mode, Model, send (DeepSeek `conversation`; wireframe) | `+` new chat, Mode `Ask/Plan`, Model `Auto / WOR Rules`, Enter-to-send, prompt chips | Done | Browser check |
-| 6 | Real AI chat with OpenAI-compatible models (OpenCode/DeepSeek model selection) | `chat` command + `wor-agent/src/llm.rs` using `ureq`; config `ai.base_url`, `ai.model`, `ai.api_key_env`; keys read from env only | Done | Mock provider integration test + live Groq `openai/gpt-oss-120b` check (`2+2` → `4`) |
+| 5 | Composer controls (DeepSeek: `+` opens the same command menu as `/` with Add section `File, Goal, Plan, Feedback` + Commands section `Compact, Permission, Model, Export`; Plan chip in composer; Mode presets Standard/Chat/Creator + OpenCode Build/Plan; model seat with search + effort submenu) | `+` opens a two-section menu: **Add** (File attach ≤256 KB text, Plan mode toggle, New chat) and **Commands** (Models refresh, Export JSON, Clear, Status). Mode = `Build` (rules planner executes tools), `Chat` (real model), `Plan` (plan only, blue Plan chip). Model = real provider catalog + Effort selector; Enter-to-send; prompt chips | Done | Browser check: menu 7 items, Plan toggle sets chip + disables Model, attach file chip, live chat with effort `high` replies using attachment content; `scripts/verify-workspace.mjs` |
+| 6 | Real AI chat with OpenAI-compatible models + provider model catalog + reasoning effort (DeepSeek `ui-model-selection`: provider-grouped catalog, model + effort seat; OpenCode model picker) | `chat` command (`--model=`, `--effort=`) + `models` command + `wor-agent/src/llm.rs` using `ureq` (`GET /models`, `POST /chat/completions`, `reasoning_effort`); config `ai.base_url`, `ai.model`, `ai.api_key_env`; keys read from env only; composer `Model` lists real provider catalog and `Effort` sends `low/medium/high` | Done | Rust integration tests (mock server checks catalog, model override, effort), checker steps, live Groq check via browser (`openai/gpt-oss-120b`, effort `high`, attachment question answered) |
 | 7 | Multi-turn conversation memory per session (OpenCode sessions, DeepSeek workspace sessions) | `memory sessions/show/rename/fork/clear`; chat history stored in `context.json` | Done | `scripts/verify-workspace.mjs` + Rust system test |
 | 8 | Session management: search, new, rename, fork, archive, export JSON, clear | Side panel `Sessions` tab; archive list persisted in `localStorage`; fork via `memory fork` | Done (archive is client-side) | Browser check (rename/fork), checker script |
 | 9 | Right side panel tabs: Context / Sessions / Terminal / Events (DeepSeek `sidebar-right`, `dockkit`) | Nested ui-sdk `Tabs` in side panel | Done | Browser check: Terminal `echo hello-wor-terminal` printed output |
@@ -36,7 +36,9 @@ Evidence bundles from REA CLI inspection are saved under the system temp directo
 
 1. a mock OpenAI-compatible provider on a random local port,
 2. a real `wor-server` process with a temporary data directory and env-based AI config,
-3. then checks 20 steps: boot/health, 4 healthy embedded backends, AI config detection, 24 concurrent requests (regression for the Windows non-blocking socket bug), static UI + assets, capabilities, detailed `astro.reading`, rule path `math.evaluate`, AI `chat` path, message persistence, rename, fork, shell exec, clear, and files backend (`files.write` creates a file, `files.read` returns its content, `files.list` lists the directory, path traversal is rejected).
+3. then checks 22 steps: boot/health, 4 healthy embedded backends, AI config detection, 24 concurrent requests (regression for the Windows non-blocking socket bug), static UI + assets, capabilities, detailed `astro.reading`, rule path `math.evaluate`, AI `chat` path, provider `models` catalog, `chat --model --effort` override, message persistence (4 messages), rename, fork, shell exec, clear, and files backend (`files.write` creates a file, `files.read` returns its content, `files.list` lists the directory, path traversal is rejected).
+
+The web UI is split into components (`apps/web/ui/src/lib/components/`) and shared utilities (`src/lib/types.ts`, `src/lib/format.ts`); the route file only orchestrates layout/state/API calls.
 
 Run:
 
@@ -45,7 +47,7 @@ cargo build -p wor-web --bin wor-server
 node scripts/verify-workspace.mjs
 ```
 
-Latest result: `ALL 20 CHECKS PASSED`.
+Latest result: `ALL 22 CHECKS PASSED`.
 
 ## Other verification commands
 

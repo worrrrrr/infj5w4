@@ -1,0 +1,301 @@
+<script lang="ts">
+	import { errorText } from '#lib/api.ts';
+	import { formatBytes } from '#lib/format.ts';
+	import type { ChatAttachment, ChatMode, ComposerAction } from '#lib/types.ts';
+	import { Button } from '@ui-sdk/svelte/button';
+
+	let {
+		value = $bindable(''),
+		mode = $bindable<ChatMode>('build'),
+		model = $bindable('rules'),
+		effort = $bindable('auto'),
+		attachments = $bindable<ChatAttachment[]>([]),
+		modelOptions,
+		modelsBusy,
+		modelsError,
+		session,
+		busy,
+		placeholder,
+		onsubmit,
+		onnewchat,
+		onrefreshmodels,
+		onexport,
+		onclear,
+		onstatus,
+		onerror
+	}: {
+		value?: string;
+		mode?: ChatMode;
+		model?: string;
+		effort?: string;
+		attachments?: ChatAttachment[];
+		modelOptions: string[];
+		modelsBusy: boolean;
+		modelsError: string | null;
+		session: string;
+		busy: boolean;
+		placeholder: string;
+		onsubmit: () => void;
+		onnewchat: () => void;
+		onrefreshmodels: () => void;
+		onexport: () => void;
+		onclear: () => void;
+		onstatus: () => void;
+		onerror: (message: string | null) => void;
+	} = $props();
+
+	let menuOpen = $state(false);
+	let fileInputEl: HTMLInputElement | undefined = $state();
+	let planReturnMode = $state<'build' | 'chat'>('chat');
+
+	function submit(): void {
+		if (busy || !value.trim()) return;
+		onsubmit();
+	}
+
+	function onKeydown(event: KeyboardEvent): void {
+		if (event.key === 'Enter' && !event.shiftKey) {
+			event.preventDefault();
+			submit();
+		}
+	}
+
+	function togglePlanMode(): void {
+		if (mode === 'plan') {
+			mode = planReturnMode;
+		} else {
+			planReturnMode = mode === 'build' ? 'build' : 'chat';
+			mode = 'plan';
+		}
+	}
+
+	function runAction(action: ComposerAction): void {
+		menuOpen = false;
+		if (action === 'attach-file') fileInputEl?.click();
+		else if (action === 'new-chat') onnewchat();
+		else if (action === 'plan') togglePlanMode();
+		else if (action === 'refresh-models') onrefreshmodels();
+		else if (action === 'export') onexport();
+		else if (action === 'clear') onclear();
+		else if (action === 'status') onstatus();
+	}
+
+	function removeAttachment(id: string): void {
+		attachments = attachments.filter((item) => item.id !== id);
+	}
+
+	async function onAttachFiles(event: Event): Promise<void> {
+		const input = event.currentTarget as HTMLInputElement;
+		const files = Array.from(input.files ?? []);
+		input.value = '';
+		onerror(null);
+		for (const file of files) {
+			if (file.size > 256 * 1024) {
+				onerror(`ไฟล์ ${file.name} ใหญ่เกิน 256 KB`);
+				continue;
+			}
+			try {
+				const bytes = new Uint8Array(await file.arrayBuffer());
+				if (bytes.subarray(0, 8192).includes(0)) {
+					onerror(`ไฟล์ ${file.name} เป็นไบนารี ไม่รองรับการแนบเป็นข้อความ`);
+					continue;
+				}
+				const content = new TextDecoder().decode(bytes);
+				attachments = [
+					...attachments,
+					{ id: `${Date.now()}-${file.name}`, name: file.name, size: file.size, content }
+				];
+			} catch (err) {
+				onerror(errorText(err));
+			}
+		}
+	}
+
+	function onWindowPointerDown(event: PointerEvent): void {
+		if (!menuOpen) return;
+		const target = event.target as HTMLElement | null;
+		if (!target?.closest('.composer-menu-wrap')) menuOpen = false;
+	}
+
+	function onWindowKeydown(event: KeyboardEvent): void {
+		if (event.key === 'Escape' && menuOpen) menuOpen = false;
+	}
+</script>
+
+<svelte:window onpointerdown={onWindowPointerDown} onkeydown={onWindowKeydown} />
+
+<form
+	class="composer-card"
+	onsubmit={(event) => {
+		event.preventDefault();
+		submit();
+	}}
+>
+	<div class="composer-head">
+		<label for="workspace-input" class="composer-label">Workspace</label>
+		<div class="composer-head-right">
+			{#if mode === 'plan'}
+				<span class="mode-chip">Plan mode · ยังไม่ลงมือ</span>
+			{/if}
+			<span class="muted small">session: {session}</span>
+		</div>
+	</div>
+	{#if attachments.length > 0}
+		<div class="composer-attachments" aria-label="Attachments">
+			{#each attachments as attachment (attachment.id)}
+				<span class="attachment-chip">
+					<span class="attachment-name mono">{attachment.name}</span>
+					<span class="muted">{formatBytes(attachment.size)}</span>
+					<button
+						type="button"
+						class="attachment-remove"
+						aria-label={`Remove ${attachment.name}`}
+						onclick={() => removeAttachment(attachment.id)}
+					>
+						×
+					</button>
+				</span>
+			{/each}
+		</div>
+	{/if}
+	<textarea
+		id="workspace-input"
+		class="composer-input"
+		rows="1"
+		bind:value
+		onkeydown={onKeydown}
+		{placeholder}
+	></textarea>
+	<input bind:this={fileInputEl} type="file" multiple hidden aria-label="Attach files" onchange={onAttachFiles} />
+	<div class="composer-toolbar">
+		<div class="composer-tools">
+			<div class="composer-menu-wrap">
+				<button
+					type="button"
+					class="tool-icon"
+					title="เมนูคำสั่ง (แนบไฟล์, Plan mode, สร้างแชทใหม่)"
+					aria-label="เมนูคำสั่ง"
+					aria-haspopup="menu"
+					aria-expanded={menuOpen}
+					onclick={() => (menuOpen = !menuOpen)}
+				>
+					+
+				</button>
+				{#if menuOpen}
+					<div class="composer-menu" role="menu" aria-label="Composer menu">
+						<div class="composer-menu-section">
+							<div class="composer-menu-label">Add</div>
+							<button type="button" role="menuitem" onclick={() => runAction('attach-file')}>
+								<span class="composer-menu-glyph">📎</span>
+								<span class="composer-menu-text">
+									<span class="composer-menu-title">File</span>
+									<span class="composer-menu-desc">แนบไฟล์ข้อความ (≤ 256 KB) เข้าไปในข้อความ</span>
+								</span>
+							</button>
+							<button type="button" role="menuitem" onclick={() => runAction('plan')}>
+								<span class="composer-menu-glyph">▤</span>
+								<span class="composer-menu-text">
+									<span class="composer-menu-title">
+										{mode === 'plan' ? 'Plan mode · เปิดอยู่ (ปิด)' : 'Plan mode'}
+									</span>
+									<span class="composer-menu-desc">วางแผนก่อน ไม่ execute tools จนกว่าจะอนุมัติ</span>
+								</span>
+							</button>
+							<button type="button" role="menuitem" onclick={() => runAction('new-chat')}>
+								<span class="composer-menu-glyph">＋</span>
+								<span class="composer-menu-text">
+									<span class="composer-menu-title">New chat</span>
+									<span class="composer-menu-desc">เริ่ม session ใหม่</span>
+								</span>
+							</button>
+						</div>
+						<div class="composer-menu-section">
+							<div class="composer-menu-label">Commands</div>
+							<button type="button" role="menuitem" onclick={() => runAction('refresh-models')}>
+								<span class="composer-menu-glyph">⟳</span>
+								<span class="composer-menu-text">
+									<span class="composer-menu-title">
+										{modelsBusy ? 'Models · กำลังโหลด…' : 'Models'}
+									</span>
+									<span class="composer-menu-desc">
+										{modelsError
+											? modelsError
+											: `โหลดรายการโมเดลจาก provider (${modelOptions.length})`}
+									</span>
+								</span>
+							</button>
+							<button type="button" role="menuitem" onclick={() => runAction('export')}>
+								<span class="composer-menu-glyph">⇩</span>
+								<span class="composer-menu-text">
+									<span class="composer-menu-title">Export</span>
+									<span class="composer-menu-desc">ดาวน์โหลด session เป็น JSON</span>
+								</span>
+							</button>
+							<button type="button" role="menuitem" onclick={() => runAction('clear')}>
+								<span class="composer-menu-glyph">⌫</span>
+								<span class="composer-menu-text">
+									<span class="composer-menu-title">Clear</span>
+									<span class="composer-menu-desc">ล้างประวัติของ session นี้</span>
+								</span>
+							</button>
+							<button type="button" role="menuitem" onclick={() => runAction('status')}>
+								<span class="composer-menu-glyph">›</span>
+								<span class="composer-menu-text">
+									<span class="composer-menu-title">Status</span>
+									<span class="composer-menu-desc">รันคำสั่ง status ในหน้า Command</span>
+								</span>
+							</button>
+						</div>
+					</div>
+				{/if}
+			</div>
+			<label class="tool-select">
+				<span>Mode</span>
+				<select bind:value={mode} aria-label="Mode">
+					<option value="build">Build</option>
+					<option value="chat">Chat</option>
+					<option value="plan">Plan</option>
+				</select>
+			</label>
+			<label class="tool-select" title={mode === 'chat' ? 'โมเดลของโหมด Chat' : 'Model ใช้กับโหมด Chat'}>
+				<span>Model</span>
+				<select
+					bind:value={model}
+					aria-label="Model"
+					disabled={mode !== 'chat'}
+					title={mode !== 'chat' ? 'Model ใช้กับโหมด Chat (Build/Plan ใช้ rules planner)' : ''}
+				>
+					{#if modelOptions.length === 0}
+						<option value="rules">WOR Rules (ยังไม่ตั้งค่า AI)</option>
+					{:else}
+						{#each modelOptions as option (option)}
+							<option value={option}>{option}</option>
+						{/each}
+					{/if}
+				</select>
+			</label>
+			{#if mode === 'chat' && model !== 'rules'}
+				<label class="tool-select">
+					<span>Effort</span>
+					<select bind:value={effort} aria-label="Effort">
+						<option value="auto">Auto</option>
+						<option value="low">Low</option>
+						<option value="medium">Medium</option>
+						<option value="high">High</option>
+					</select>
+				</label>
+			{/if}
+		</div>
+		<Button
+			type="submit"
+			class="send-button"
+			disabled={busy || !value.trim()}
+			aria-label="ส่งข้อความ"
+		>
+			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+				<path d="M22 2L11 13" />
+				<path d="M22 2l-7 20-4-9-9-4z" />
+			</svg>
+		</Button>
+	</div>
+</form>

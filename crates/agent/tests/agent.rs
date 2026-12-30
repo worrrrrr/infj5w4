@@ -673,3 +673,95 @@ fn chat_command_calls_openai_compatible_provider_and_records_history() {
     assert_eq!(session.messages[1].role, MessageRole::Assistant);
     assert_eq!(session.messages[1].content, "สวัสดีจากโมเดลจริง");
 }
+
+#[test]
+fn models_command_lists_provider_catalog_and_chat_supports_model_and_effort_overrides() {
+    let (core, _agent, _dir) = setup();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        for expected in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            let mut content_length = 0usize;
+            loop {
+                let mut header = String::new();
+                if reader.read_line(&mut header).unwrap() == 0 {
+                    break;
+                }
+                let trimmed = header.trim_end();
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = trimmed.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    content_length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0u8; content_length];
+            reader.read_exact(&mut body).unwrap();
+            let response_body = if expected == 0 {
+                assert!(request_line.starts_with("GET /v1/models"));
+                serde_json::json!({
+                    "data": [
+                        {"id": "zeta-model"},
+                        {"id": "alpha-model"},
+                        {"id": "default-model"}
+                    ]
+                })
+                .to_string()
+            } else {
+                assert!(request_line.starts_with("POST /v1/chat/completions"));
+                let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(request["model"], "override-model");
+                assert_eq!(request["reasoning_effort"], "high");
+                serde_json::json!({
+                    "choices": [{"message": {"role": "assistant", "content": "override ok"}}]
+                })
+                .to_string()
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response_body.len(),
+                response_body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.flush().unwrap();
+        }
+    });
+
+    core.set_config_value("ai.base_url", &format!("http://{addr}/v1/chat/completions"))
+        .unwrap();
+    core.set_config_value("ai.model", "default-model").unwrap();
+    core.set_config_value("ai.api_key_env", "PATH").unwrap();
+    core.set_config_value("ai.enabled", "true").unwrap();
+
+    let models = run_line(&core, "models");
+    assert!(models.ok, "{}", models.output);
+    assert_eq!(
+        models.data["models"],
+        serde_json::json!(["alpha-model", "default-model", "zeta-model"])
+    );
+    assert_eq!(models.data["default"], "default-model");
+    assert!(
+        models.output.contains("* default-model"),
+        "{}",
+        models.output
+    );
+
+    let chat = run_line(
+        &core,
+        "chat use override --session=override-test --model=override-model --effort=high",
+    );
+    server.join().unwrap();
+    assert!(chat.ok, "{}", chat.output);
+    assert_eq!(chat.output, "override ok");
+    assert_eq!(chat.data["model"], "override-model");
+    assert_eq!(chat.data["reasoning_effort"], "high");
+}

@@ -35,22 +35,40 @@ const mockProvider = createServer((req, res) => {
   let body = '';
   req.on('data', (chunk) => (body += chunk));
   req.on('end', () => {
-    if (req.url !== '/v1/chat/completions') {
-      res.writeHead(404).end();
-      return;
-    }
     if (req.headers.authorization !== 'Bearer verify-secret') {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'bad api key' } }));
       return;
     }
+    if (req.method === 'GET' && req.url === '/v1/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          data: [{ id: 'verify-model' }, { id: 'verify-alt-model' }, { id: 'alpha-model' }]
+        })
+      );
+      return;
+    }
+    if (req.url !== '/v1/chat/completions') {
+      res.writeHead(404).end();
+      return;
+    }
     const parsed = JSON.parse(body);
-    if (parsed.model !== 'verify-model') {
+    if (parsed.model !== 'verify-model' && parsed.model !== 'verify-alt-model') {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'unexpected model' } }));
       return;
     }
     const last = parsed.messages[parsed.messages.length - 1]?.content ?? '';
+    let content = `mock-ai: ${last}`;
+    if (parsed.model === 'verify-alt-model') {
+      if (parsed.reasoning_effort !== 'high') {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'missing reasoning_effort' } }));
+        return;
+      }
+      content = `mock-alt(high): ${last}`;
+    }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(
       JSON.stringify({
@@ -58,7 +76,7 @@ const mockProvider = createServer((req, res) => {
           {
             message: {
               role: 'assistant',
-              content: `mock-ai: ${last}`
+              content
             }
           }
         ]
@@ -186,19 +204,42 @@ async function main() {
       chat.ok && chat.output === 'mock-ai: สวัสดี' && chat.data.model === 'verify-model',
       chat.output
     );
+    const models = await command('models');
+    check(
+      'models command fetches provider catalog',
+      models.ok &&
+        models.data?.default === 'verify-model' &&
+        JSON.stringify(models.data?.models) ===
+          JSON.stringify(['alpha-model', 'verify-alt-model', 'verify-model']),
+      JSON.stringify(models.data?.models)
+    );
+    const chatOverride = await command(
+      'chat use override --session=verify-chat --model=verify-alt-model --effort=high'
+    );
+    check(
+      'chat --model and --effort override provider request',
+      chatOverride.ok &&
+        chatOverride.output === 'mock-alt(high): use override' &&
+        chatOverride.data?.model === 'verify-alt-model' &&
+        chatOverride.data?.reasoning_effort === 'high',
+      `${chatOverride.output} model=${chatOverride.data?.model} effort=${chatOverride.data?.reasoning_effort}`
+    );
     const history = await command('memory show verify-chat');
     check(
       'chat messages are persisted in session memory',
-      history.ok && history.data.messages.length === 2 && history.data.messages[0].content === 'สวัสดี',
+      history.ok &&
+        history.data.messages.length === 4 &&
+        history.data.messages[0].content === 'สวัสดี' &&
+        history.data.messages[2].content === 'use override',
       `${history.data?.messages?.length} messages`
     );
 
     const renamed = await command('memory rename verify-chat My Chat');
     check('memory rename works', renamed.ok && renamed.data.title === 'My Chat', renamed.output);
     const forked = await command('memory fork verify-chat verify-fork');
-    check('memory fork copies messages', forked.ok && forked.data.messages === 2, forked.output);
+    check('memory fork copies messages', forked.ok && forked.data.messages === 4, forked.output);
     const forkShow = await command('memory show verify-fork');
-    check('forked session is readable', forkShow.ok && forkShow.data.messages.length === 2);
+    check('forked session is readable', forkShow.ok && forkShow.data.messages.length === 4);
 
     const shell = await command('run shell.exec command="echo verify-shell-ok"');
     check(
