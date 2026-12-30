@@ -110,19 +110,76 @@ impl AgentCommands {
         }
         let goal = command.args.join(" ");
         if goal.trim().is_empty() {
-            return CommandResponse::err("missing goal. usage: plan <goal>");
+            return CommandResponse::err("missing goal. usage: plan <goal> [--session=name]");
         }
-        match self.runtime.plan(&goal, command.flag("session")) {
+        let session = command
+            .flag("session")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_SESSION);
+        match self.runtime.plan(&goal, Some(session)) {
             Ok(plan) => {
                 let data = to_value(&plan);
                 let text = render_plan(&plan);
                 if plan.steps.is_empty() {
                     CommandResponse::err_data(text, data)
                 } else {
+                    // Keep the plan pending so `approve` can execute exactly
+                    // what the user reviewed, and `reject` can discard it.
+                    self.runtime.store_plan(session, &plan);
                     CommandResponse::ok_data(text, data)
                 }
             }
             Err(err) => CommandResponse::err(format!("error: {err}")),
+        }
+    }
+
+    fn approve(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        if !ctx.principal.can(Permission::Execute) {
+            return CommandResponse::err(format!(
+                "permission denied: 'approve' requires the 'execute' permission (principal '{}' has role '{}')",
+                ctx.principal.name, ctx.principal.role
+            ));
+        }
+        let session = command
+            .flag("session")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_SESSION);
+        match self.runtime.approve(session) {
+            Ok(report) => {
+                let data = to_value(&report);
+                if report.ok {
+                    CommandResponse::ok_data(report.summary.clone(), data)
+                } else {
+                    CommandResponse::err_data(report.summary.clone(), data)
+                }
+            }
+            Err(err) => CommandResponse::err(format!("error: {err}")),
+        }
+    }
+
+    fn reject(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        if !ctx.principal.can(Permission::Execute) {
+            return CommandResponse::err(format!(
+                "permission denied: 'reject' requires the 'execute' permission (principal '{}' has role '{}')",
+                ctx.principal.name, ctx.principal.role
+            ));
+        }
+        let session = command
+            .flag("session")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_SESSION);
+        match self.runtime.discard_plan(session) {
+            Some(plan) => CommandResponse::ok_data(
+                format!(
+                    "rejected pending plan for session '{session}': {}",
+                    plan.goal
+                ),
+                serde_json::json!({"session": session, "goal": plan.goal, "rejected": true}),
+            ),
+            None => CommandResponse::err(format!("no pending plan for session '{session}'")),
         }
     }
 }
@@ -176,8 +233,18 @@ impl CommandExtension for AgentCommands {
             ),
             CommandSpec::new(
                 "plan",
-                "plan <goal>",
-                "Show how the agent would plan a goal without executing it",
+                "plan <goal> [--session=name]",
+                "Show how the agent would plan a goal without executing it (kept pending for approve/reject)",
+            ),
+            CommandSpec::new(
+                "approve",
+                "approve [--session=name]",
+                "Execute the plan most recently created with plan for the session",
+            ),
+            CommandSpec::new(
+                "reject",
+                "reject [--session=name]",
+                "Discard the plan most recently created with plan for the session",
             ),
             CommandSpec::new(
                 "chat",
@@ -196,6 +263,8 @@ impl CommandExtension for AgentCommands {
         match command.name.as_str() {
             "ask" => Some(self.ask(ctx, command)),
             "plan" => Some(self.plan(ctx, command)),
+            "approve" => Some(self.approve(ctx, command)),
+            "reject" => Some(self.reject(ctx, command)),
             "chat" => Some(self.chat(ctx, command)),
             "models" => Some(self.models(ctx, command)),
             _ => None,

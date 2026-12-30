@@ -167,7 +167,9 @@ config show|get|set|init|path ...   Inspect or update configuration
 token create|list|revoke ...        Manage API tokens (admin)
 memory sessions|show|rename|fork|clear ...  Inspect, rename, fork or clear agent memory
 ask <goal> [--session=name]         Plan and execute a goal with the agent
-plan <goal>                         Show the agent's plan without executing
+plan <goal> [--session=name]        Show the agent's plan without executing; kept pending for review
+approve [--session=name]            Execute the pending plan created by `plan`
+reject [--session=name]             Discard the pending plan created by `plan`
 chat <message> [--session=] [--model=] [--effort=]  Chat with an OpenAI-compatible model
 models                              List models from the configured AI provider
 version | whoami                    Version and current principal
@@ -180,7 +182,7 @@ serve                               Start the HTTP/JSON API and web UI server
 The Svelte web UI provides a three-column workspace modeled after modern agent desktops:
 
 - **Left rail** — Workspace, ดูดวง / Reading, Command, Tasks (badge = currently queued/running tasks only, hidden when idle), Capabilities, Backends, Events, Overview; collapsible and resizable with persisted widths.
-- **Workspace chat** — conversation history per session, plan steps, copy / regenerate message actions, prompt chips and attachments. `Mode` is `Build` (execute tools with the rules planner), `Chat` (real OpenAI-compatible model) or `Plan` (plan only, no execution). `Model` is populated from the provider's real `GET /models` catalog and `Effort` (`Auto`/`Low`/`Medium`/`High`) is sent as `reasoning_effort` to the provider.
+- **Workspace chat** — conversation history per session, plan steps, copy / regenerate message actions, prompt chips and attachments. `Mode` is `Build` (execute tools with the rules planner), `Chat` (real OpenAI-compatible model) or `Plan` (plan only, no execution). In Plan mode the returned plan is held pending and shown as a review card with **อนุมัติ & รัน** (`approve --session=...`) and **ปฏิเสธ** (`reject --session=...`) buttons. `Model` is populated from the provider's real `GET /models` catalog and `Effort` (`Auto`/`Low`/`Medium`/`High`) is sent as `reasoning_effort` to the provider.
 - **Composer `+` menu** — `Add`: File (attach a text file ≤ 256 KB into the message), Plan mode (toggle, with a blue Plan chip), New chat; `Commands`: Models (refresh catalog), Export JSON, Clear, Status.
 - **Side panel** — Context (system status, appearance themes, quick actions, API token), Sessions (search, rename, fork, archive, export JSON, clear), **Files** (workspace folder picker, directory navigation, text preview, editor with Save/Reset backed by `files.list`/`files.read`/`files.write`), Terminal (`shell.exec` with command history), and Events.
 - **Command palette** — `Ctrl/Cmd+K` to jump to any page/session or run actions (new chat, focus composer, refresh, toggle side panel).
@@ -259,7 +261,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --no-fail-fast
 ```
 
-End-to-end workspace checker (starts a mock AI provider + real `wor-server` and asserts 22 steps, including model catalog/overrides and the files backend):
+End-to-end workspace checker (starts a mock AI provider + real `wor-server` and asserts 28 steps, including model catalog/overrides, plan review, and the files backend):
 
 ```sh
 cargo build -p wor-web --bin wor-server

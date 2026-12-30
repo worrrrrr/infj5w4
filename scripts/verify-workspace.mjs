@@ -198,6 +198,46 @@ async function main() {
     const math = await command('run math.evaluate expression=6*7');
     check('rule path: math.evaluate returns 42', math.ok && math.output === '42', math.output);
 
+    // Plan review workflow: plan -> approve/reject.
+    const planned = await command('plan calculate 2+2 --session=verify-review');
+    check(
+      'plan creates a pending plan without executing it',
+      planned.ok &&
+        planned.data?.steps?.length === 1 &&
+        planned.data?.steps?.[0]?.capability === 'math.evaluate' &&
+        planned.output.includes('Plan (rules planner, 1 step)'),
+      planned.output
+    );
+    const approved = await command('approve --session=verify-review');
+    check(
+      'approve executes the reviewed plan',
+      approved.ok &&
+        approved.data?.ok === true &&
+        approved.data?.plan?.goal === 'calculate 2+2' &&
+        approved.output.includes('succeeded: 4'),
+      approved.output
+    );
+    const consumed = await command('approve --session=verify-review');
+    check(
+      'approve consumes the pending plan',
+      !consumed.ok && /no pending plan/.test(consumed.output),
+      consumed.output
+    );
+    const replanned = await command('plan calculate 3*3 --session=verify-review');
+    check('plan can be created again for the same session', replanned.ok, replanned.output);
+    const rejected = await command('reject --session=verify-review');
+    check(
+      'reject discards the pending plan',
+      rejected.ok && rejected.data?.rejected === true,
+      rejected.output
+    );
+    const afterReject = await command('approve --session=verify-review');
+    check(
+      'rejected plan cannot be approved',
+      !afterReject.ok && /no pending plan/.test(afterReject.output),
+      afterReject.output
+    );
+
     const chat = await command('chat สวัสดี --session=verify-chat');
     check(
       'real AI path: chat calls OpenAI-compatible provider',

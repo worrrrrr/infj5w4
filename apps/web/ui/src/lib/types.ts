@@ -53,12 +53,31 @@ export type ChatMode = 'build' | 'chat' | 'plan';
 
 export type ChatAttachment = { id: string; name: string; size: number; content: string };
 
+export type PlanStepReport = {
+	capability: string;
+	input: unknown;
+	description?: string | null;
+};
+
+export type PlanReport = {
+	goal: string;
+	steps: PlanStepReport[];
+	unresolved: string[];
+	planner: string;
+	fallback_reason?: string | null;
+};
+
+export type PlanState = 'pending' | 'approved' | 'rejected';
+
 export type ChatMessage = {
 	id: string;
 	role: 'user' | 'assistant';
 	content: string;
 	ok?: boolean;
 	report?: RunReport | null;
+	plan?: PlanReport | null;
+	planState?: PlanState;
+	planSession?: string;
 };
 
 export type SessionSummary = {

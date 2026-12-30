@@ -4,7 +4,8 @@
 use crate::planner::{Plan, PlanStep, external_plan, rule_plan, today_utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::sync::{Arc, Weak};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, Weak};
 use wor_context::MessageRole;
 use wor_core::Core;
 use wor_model::{Capability, TaskRequest, TaskStatus};
@@ -97,17 +98,64 @@ fn render_step_output(output: Option<&Value>) -> String {
 /// core -> extension -> runtime -> core chain never forms a strong cycle.
 pub struct AgentRuntime {
     core: Weak<Core>,
+    /// Plans created by `plan` and waiting for `approve` or `reject`,
+    /// keyed by session id.
+    pending: Mutex<HashMap<String, Plan>>,
 }
 
 impl AgentRuntime {
     pub fn new(core: &Arc<Core>) -> Arc<Self> {
         Arc::new(Self {
             core: Arc::downgrade(core),
+            pending: Mutex::new(HashMap::new()),
         })
     }
 
     fn core(&self) -> Result<Arc<Core>, AgentError> {
         self.core.upgrade().ok_or(AgentError::CoreUnavailable)
+    }
+
+    fn pending_map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Plan>> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Remember a plan for `session` so it can be approved or rejected later.
+    pub fn store_plan(&self, session: &str, plan: &Plan) {
+        self.pending_map().insert(session.to_string(), plan.clone());
+    }
+
+    /// Return the pending plan for `session`, if any.
+    pub fn pending_plan(&self, session: &str) -> Option<Plan> {
+        self.pending_map().get(session).cloned()
+    }
+
+    /// Discard the pending plan for `session` and return it.
+    pub fn discard_plan(&self, session: &str) -> Option<Plan> {
+        self.pending_map().remove(session)
+    }
+
+    /// Approve and execute the pending plan for `session`. The plan is
+    /// consumed even if a step fails.
+    pub fn approve(&self, session: &str) -> Result<RunReport, AgentError> {
+        let Some(plan) = self.discard_plan(session) else {
+            return Err(AgentError::Planning(format!(
+                "no pending plan for session '{session}'"
+            )));
+        };
+        if plan.steps.is_empty() {
+            return Err(AgentError::Planning(
+                "the pending plan has no executable steps".to_string(),
+            ));
+        }
+        let core = self.core()?;
+        core.context().append(
+            session,
+            MessageRole::User,
+            format!("approve: {}", plan.goal),
+        )?;
+        self.execute_plan(plan, session)
     }
 
     /// Build a plan for `goal`. Uses the external planner only when AI mode
@@ -348,6 +396,12 @@ impl AgentRuntime {
             }),
         );
 
+        self.execute_plan(plan, session)
+    }
+
+    fn execute_plan(&self, plan: Plan, session: &str) -> Result<RunReport, AgentError> {
+        let core = self.core()?;
+        let goal = plan.goal.clone();
         let mut results = Vec::with_capacity(plan.steps.len());
         for step in &plan.steps {
             let capability = match Capability::new(&step.capability) {
@@ -443,7 +497,7 @@ impl AgentRuntime {
             core.publish_event(
                 wor_event::EventKind::AgentRunCompleted,
                 json!({
-                    "goal": goal,
+                    "goal": goal.as_str(),
                     "session": session,
                     "planner": plan.planner,
                     "steps": results.len(),
@@ -459,7 +513,7 @@ impl AgentRuntime {
             core.publish_event(
                 wor_event::EventKind::AgentRunFailed,
                 json!({
-                    "goal": goal,
+                    "goal": goal.as_str(),
                     "session": session,
                     "planner": plan.planner,
                     "error": error,
@@ -470,7 +524,7 @@ impl AgentRuntime {
         }
 
         Ok(RunReport {
-            goal: goal.to_string(),
+            goal,
             session: session.to_string(),
             plan,
             steps: results,

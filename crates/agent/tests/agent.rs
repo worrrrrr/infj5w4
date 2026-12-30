@@ -765,3 +765,52 @@ fn models_command_lists_provider_catalog_and_chat_supports_model_and_effort_over
     assert_eq!(chat.data["model"], "override-model");
     assert_eq!(chat.data["reasoning_effort"], "high");
 }
+
+#[test]
+fn plan_is_pending_and_approve_or_reject_controls_execution() {
+    let (core, _agent, _dir) = setup();
+    let plan = run_line(&core, "plan calculate 2+2 --session=review");
+    assert!(plan.ok, "{}", plan.output);
+    assert!(
+        plan.output.contains("Plan (rules planner, 1 step)"),
+        "{}",
+        plan.output
+    );
+    assert!(
+        core.context()
+            .session("review")
+            .map(|s| s.messages.is_empty())
+            .unwrap_or(true),
+        "planning must not execute or record the exchange"
+    );
+
+    let approved = run_line(&core, "approve --session=review");
+    assert!(approved.ok, "{}", approved.output);
+    assert!(
+        approved.output.contains("succeeded: 4"),
+        "{}",
+        approved.output
+    );
+    assert_eq!(approved.data["ok"], true);
+    assert_eq!(approved.data["plan"]["goal"], "calculate 2+2");
+    let again = run_line(&core, "approve --session=review");
+    assert!(!again.ok);
+    assert!(again.output.contains("no pending plan"), "{}", again.output);
+
+    let plan2 = run_line(&core, "plan calculate 3*3 --session=review");
+    assert!(plan2.ok, "{}", plan2.output);
+    let rejected = run_line(&core, "reject --session=review");
+    assert!(rejected.ok, "{}", rejected.output);
+    assert!(
+        rejected.output.contains("rejected pending plan"),
+        "{}",
+        rejected.output
+    );
+    let after = run_line(&core, "approve --session=review");
+    assert!(!after.ok);
+    assert!(after.output.contains("no pending plan"));
+
+    let session = core.context().session("review").unwrap();
+    assert_eq!(session.messages.len(), 2);
+    assert_eq!(session.messages[0].content, "approve: calculate 2+2");
+}

@@ -1822,6 +1822,49 @@ ul.plain li {
 	font-size: 12px;
 }
 
+.plan-actions {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	flex-wrap: wrap;
+}
+
+.plan-approve,
+.plan-reject {
+	padding: 6px 12px;
+	border-radius: 9px;
+	font-size: 12px;
+	font-weight: 700;
+	border: 1px solid transparent;
+}
+
+.plan-approve {
+	color: #06210f;
+	background: linear-gradient(135deg, #7ee2a8, #3fc98b);
+	border-color: rgba(126, 226, 168, 0.5);
+}
+
+.plan-approve:hover:not(:disabled) {
+	filter: brightness(1.08);
+}
+
+.plan-reject {
+	color: #ffc7c2;
+	background: rgba(255, 107, 107, 0.14);
+	border-color: rgba(255, 107, 107, 0.4);
+}
+
+.plan-reject:hover:not(:disabled) {
+	background: rgba(255, 107, 107, 0.24);
+	color: #fff;
+}
+
+.plan-approve:disabled,
+.plan-reject:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
 .chat-actions {
 	display: flex;
 	align-items: center;

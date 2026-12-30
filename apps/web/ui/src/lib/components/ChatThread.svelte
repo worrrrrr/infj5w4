@@ -9,7 +9,9 @@
 		copiedMessageId,
 		oncopy,
 		onregenerate,
-		onuseprompt
+		onuseprompt,
+		onapprove,
+		onreject
 	}: {
 		loaded: boolean;
 		messages: ChatMessage[];
@@ -18,6 +20,8 @@
 		oncopy: (message: ChatMessage) => void;
 		onregenerate: (messageId: string) => void;
 		onuseprompt: (prompt: string) => void;
+		onapprove: (message: ChatMessage) => void;
+		onreject: (message: ChatMessage) => void;
 	} = $props();
 </script>
 
@@ -47,6 +51,53 @@
 				<div class="bubble-wrap">
 					<div class="chat-bubble {message.role} {message.ok === false ? 'failed' : ''}">
 						<pre class="chat-text">{message.content}</pre>
+						{#if message.plan}
+							<div class="chat-plan">
+								<div class="chat-plan-meta">
+									<span class="badge">plan: {message.plan.planner}</span>
+									<span class="badge">{message.plan.steps.length} steps</span>
+									{#if message.planState === 'approved'}
+										<span class="badge badge-good">อนุมัติแล้ว</span>
+									{:else if message.planState === 'rejected'}
+										<span class="badge badge-bad">ปฏิเสธแล้ว</span>
+									{:else}
+										<span class="badge badge-warn">รอตรวจสอบ</span>
+									{/if}
+								</div>
+								<div class="chat-steps">
+									{#each message.plan.steps as step, index (index)}
+										<div class="chat-step">
+											<span class="chat-step-index">{index + 1}</span>
+											<code>{step.capability}</code>
+											<span class="muted small">{formatCompact(step.input)}</span>
+										</div>
+									{/each}
+								</div>
+								{#if message.plan.unresolved.length > 0}
+									<div class="banner-info">ยังไม่เข้าใจ: {message.plan.unresolved.join('; ')}</div>
+								{/if}
+								{#if message.planState === 'pending'}
+									<div class="plan-actions">
+										<button
+											type="button"
+											class="plan-approve"
+											disabled={busy}
+											onclick={() => onapprove(message)}
+										>
+											อนุมัติ &amp; รัน
+										</button>
+										<button
+											type="button"
+											class="plan-reject"
+											disabled={busy}
+											onclick={() => onreject(message)}
+										>
+											ปฏิเสธ
+										</button>
+									</div>
+								{/if}
+							</div>
+						{/if}
 						{#if message.report}
 							<div class="chat-plan">
 								<div class="chat-plan-meta">

@@ -40,6 +40,7 @@
 		type ChatMessage,
 		type ChatMode,
 		type ModelReport,
+		type PlanReport,
 		type SessionSummary,
 		type TabId,
 		type ThemeId
@@ -492,6 +493,14 @@
 				response.data && typeof response.data === 'object' && 'plan' in response.data
 					? (response.data as ChatMessage['report'])
 					: null;
+			const plan =
+				chatMode === 'plan' &&
+				response.ok &&
+				response.data &&
+				typeof response.data === 'object' &&
+				Array.isArray((response.data as PlanReport).steps)
+					? (response.data as PlanReport)
+					: null;
 			chatMessages = [
 				...chatMessages,
 				{
@@ -499,7 +508,10 @@
 					role: 'assistant',
 					content: response.output || (response.ok ? 'เสร็จแล้ว' : 'ไม่สามารถดำเนินการได้'),
 					ok: response.ok,
-					report
+					report,
+					plan,
+					planState: plan ? 'pending' : undefined,
+					planSession: plan ? session : undefined
 				}
 			];
 			await refreshAll(true);
@@ -540,6 +552,50 @@
 		chatHistoryLoaded = true;
 		chatInput = '';
 		chatAttachments = [];
+	}
+
+	async function decidePlan(message: ChatMessage, decision: 'approve' | 'reject'): Promise<void> {
+		if (!message.plan || chatBusy) return;
+		chatBusy = true;
+		chatError = null;
+		const session = message.planSession || chatSession.trim() || 'web';
+		const label = decision === 'approve' ? 'อนุมัติแผน' : 'ปฏิเสธแผน';
+		chatMessages = [
+			...chatMessages,
+			{ id: `u-${Date.now()}`, role: 'user', content: `${label}: ${message.plan.goal}` }
+		];
+		void scrollChatToBottom();
+		try {
+			const response = await executeCommand(`${decision} --session=${quoteArg(session)}`);
+			chatMessages = chatMessages.map((item) =>
+				item.id === message.id
+					? { ...item, planState: decision === 'approve' ? 'approved' : 'rejected' }
+					: item
+			);
+			const report =
+				response.data && typeof response.data === 'object' && 'plan' in response.data
+					? (response.data as ChatMessage['report'])
+					: null;
+			chatMessages = [
+				...chatMessages,
+				{
+					id: `a-${Date.now()}`,
+					role: 'assistant',
+					content: response.output || (response.ok ? 'เสร็จแล้ว' : 'ไม่สามารถดำเนินการได้'),
+					ok: response.ok,
+					report
+				}
+			];
+			await refreshAll(true);
+		} catch (err) {
+			const text = errorText(err);
+			chatError = text;
+			chatMessages = [...chatMessages, { id: `e-${Date.now()}`, role: 'assistant', content: text, ok: false }];
+		} finally {
+			chatBusy = false;
+			void scrollChatToBottom();
+			void loadSessions();
+		}
 	}
 
 	function regenerateFrom(messageId: string): void {
@@ -1050,6 +1106,8 @@
 					oncopy={(message) => void copyMessage(message)}
 					onregenerate={regenerateFrom}
 					onuseprompt={usePrompt}
+					onapprove={(message) => void decidePlan(message, 'approve')}
+					onreject={(message) => void decidePlan(message, 'reject')}
 				/>
 			</div>
 			{#if chatError}

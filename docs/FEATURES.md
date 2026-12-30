@@ -24,7 +24,7 @@ Evidence bundles from REA CLI inspection are saved under the system temp directo
 | 11 | Command palette `Ctrl/Cmd+K` (OpenCode command palette) | ui-sdk `Dialog` + `Command`: navigate tabs, new chat, focus composer, refresh, toggle panel, switch sessions | Done | Browser check: `Ctrl+K` → search `Reading` → Enter switched tab |
 | 12 | Appearance themes / font preferences (DeepSeek `theme`) | Ocean/Violet/Emerald/Sunset accent presets persisted in `localStorage` | Done (accent presets; font size not yet) | Browser check (`theme: violet`) |
 | 13 | Events/log inspection | Right panel `Events` tab + full Events page | Done | Existing core events tests |
-| 14 | Plan review / tool cards / approvals (DeepSeek `plan`, `approval`, `tool`, `action-cards`) | Plan steps rendered as cards in chat; approval workflow not yet implemented | Partial | Chat plan step check |
+| 14 | Plan review / tool cards / approvals (DeepSeek `ui-plan`: plans open for review, approve/reject before execution; `approval`, `tool`, `action-cards`) | `plan` now stores the reviewed plan per session; `approve --session=...` executes exactly that plan and consumes it; `reject --session=...` discards it. Plan messages render a review card with plan meta (planner, steps, รอตรวจสอบ/อนุมัติแล้ว/ปฏิเสธแล้ว), step list and **อนุมัติ & รัน** / **ปฏิเสธ** buttons; approve result renders as normal execution report with tool cards; decision is recorded in session memory. Tool-call permission prompts for arbitrary tools are still pending | Done (plan approval flow); partial for tool-level approvals | Rust tests (`plan_is_pending_and_approve_or_reject_controls_execution`), checker steps (plan → approve → consumed → reject → cannot approve), browser test (plan `calculate 2+2` → อนุมัติ & รัน → `succeeded: 4`, `อนุมัติแล้ว`; plan `calculate 3*3` → ปฏิเสธ → `ปฏิเสธแล้ว` + rejection message) |
 | 15 | Files/browser/document sidebar panels (DeepSeek sidebar files/terminal/browser/documentpreview) | Terminal + **Files** tab implemented: workspace folder input, directory tree navigation (Up/Refresh), text preview, editable file content with Save/Reset. Backed by embedded `files.list` / `files.read` / `files.write` capabilities with workspace confinement (rejects absolute paths, `..`, and escaping symlinks, hides `.git`/`node_modules`/`target` by default, skips binary previews, caps read/write sizes). Browser/Document preview tabs not yet implemented | Partial (Files done) | Rust unit tests in `crates/command/src/files.rs` + checker steps + browser test (open folder → list `docs`/`hello.txt` → open `hello.txt` → edit → Save → disk content `edited by WOR UI`; navigate `docs` → Up) |
 | 16 | Automations / schedules / jobs (DeepSeek `schedule`, `jobs`; OpenCode automations) | Backend scheduler not yet implemented | Not yet | — |
 | 17 | Subagents / agent teams / worktrees / plugins / skills manager (DeepSeek `subagent`, `worktree`, `plugin-manager`) | Not yet implemented | Not yet | — |
@@ -36,7 +36,7 @@ Evidence bundles from REA CLI inspection are saved under the system temp directo
 
 1. a mock OpenAI-compatible provider on a random local port,
 2. a real `wor-server` process with a temporary data directory and env-based AI config,
-3. then checks 22 steps: boot/health, 4 healthy embedded backends, AI config detection, 24 concurrent requests (regression for the Windows non-blocking socket bug), static UI + assets, capabilities, detailed `astro.reading`, rule path `math.evaluate`, AI `chat` path, provider `models` catalog, `chat --model --effort` override, message persistence (4 messages), rename, fork, shell exec, clear, and files backend (`files.write` creates a file, `files.read` returns its content, `files.list` lists the directory, path traversal is rejected).
+3. then checks 28 steps: boot/health, 4 healthy embedded backends, AI config detection, 24 concurrent requests (regression for the Windows non-blocking socket bug), static UI + assets, capabilities, detailed `astro.reading`, rule path `math.evaluate`, plan review (`plan` pending → `approve` executes → consumed; re-plan → `reject` → cannot approve), AI `chat` path, provider `models` catalog, `chat --model --effort` override, message persistence (4 messages), rename, fork, shell exec, clear, and files backend (`files.write` creates a file, `files.read` returns its content, `files.list` lists the directory, path traversal is rejected).
 
 The web UI is split into components (`apps/web/ui/src/lib/components/`) and shared utilities (`src/lib/types.ts`, `src/lib/format.ts`); the route file only orchestrates layout/state/API calls.
 
@@ -47,7 +47,7 @@ cargo build -p wor-web --bin wor-server
 node scripts/verify-workspace.mjs
 ```
 
-Latest result: `ALL 22 CHECKS PASSED`.
+Latest result: `ALL 28 CHECKS PASSED`.
 
 ## Other verification commands
 
