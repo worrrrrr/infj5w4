@@ -42,6 +42,61 @@ const mockProvider = createServer((req, res) => {
       res.end(html);
       return;
     }
+    if (req.method === 'POST' && req.url === '/mcp') {
+      let rpc = {};
+      try {
+        rpc = JSON.parse(body);
+      } catch {
+        res.writeHead(400).end();
+        return;
+      }
+      const send = (payload, status = 200, headers = {}) => {
+        const text = payload === null ? '' : JSON.stringify(payload);
+        res.writeHead(status, {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(text),
+          ...headers
+        });
+        res.end(text);
+      };
+      if (rpc.method === 'initialize') {
+        send(
+          {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: {
+              protocolVersion: '2025-03-26',
+              capabilities: { tools: {} },
+              serverInfo: { name: 'verify-mcp', version: '1.0' }
+            }
+          },
+          200,
+          { 'Mcp-Session-Id': 'verify-mcp-session' }
+        );
+      } else if (rpc.method === 'notifications/initialized') {
+        send(null, 202);
+      } else if (rpc.method === 'tools/list') {
+        send({
+          jsonrpc: '2.0',
+          id: rpc.id,
+          result: {
+            tools: [
+              { name: 'echo', description: 'Echo text', inputSchema: { type: 'object' } }
+            ]
+          }
+        });
+      } else if (rpc.method === 'tools/call') {
+        const text = rpc.params?.arguments?.text ?? '';
+        send({
+          jsonrpc: '2.0',
+          id: rpc.id,
+          result: { content: [{ type: 'text', text: `mcp echo: ${text}` }] }
+        });
+      } else {
+        send({ jsonrpc: '2.0', id: rpc.id ?? null, error: { code: -32601, message: 'method not found' } });
+      }
+      return;
+    }
     if (req.headers.authorization !== 'Bearer verify-secret') {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'bad api key' } }));
@@ -1076,6 +1131,88 @@ async function main() {
       'plugin remove deletes the manifest and alias',
       pluginRemove.ok && pluginRemove.data?.removed === true && !pluginAfterRemove.ok,
       pluginRemove.output
+    );
+
+    // MCP servers / connectors: add/list/test/tools/call/disable/remove.
+    const mcpUrl = `http://127.0.0.1:${providerPort}/mcp`;
+    const mcpEmpty = await command('mcp list');
+    check(
+      'mcp list starts empty',
+      mcpEmpty.ok && Array.isArray(mcpEmpty.data) && mcpEmpty.data.length === 0,
+      mcpEmpty.output
+    );
+    const mcpAdded = await command(`mcp add verify-mcp ${mcpUrl}`);
+    check(
+      'mcp add stores an HTTP MCP server',
+      mcpAdded.ok &&
+        mcpAdded.data?.name === 'verify-mcp' &&
+        mcpAdded.data?.url === mcpUrl &&
+        mcpAdded.data?.enabled === true,
+      mcpAdded.output
+    );
+    const mcpDuplicate = await command(`mcp add verify-mcp ${mcpUrl}`);
+    check(
+      'mcp add rejects duplicate names',
+      !mcpDuplicate.ok && /already exists/.test(mcpDuplicate.output),
+      mcpDuplicate.output
+    );
+    const mcpBadUrl = await command('mcp add badmcp ftp://example.test/mcp');
+    check(
+      'mcp add rejects non-http(s) urls',
+      !mcpBadUrl.ok && /must start with http/.test(mcpBadUrl.output),
+      mcpBadUrl.output
+    );
+    const mcpTest = await command('mcp test verify-mcp');
+    check(
+      'mcp test performs initialize + tools/list and reports tools',
+      mcpTest.ok &&
+        mcpTest.data?.ok === true &&
+        mcpTest.data?.count === 1 &&
+        mcpTest.data?.tools?.[0]?.name === 'echo' &&
+        mcpTest.output.includes('echo'),
+      mcpTest.output
+    );
+    const mcpTools = await command('mcp tools verify-mcp');
+    check(
+      'mcp tools lists tool names and descriptions',
+      mcpTools.ok &&
+        mcpTools.data?.tools?.[0]?.name === 'echo' &&
+        mcpTools.data?.tools?.[0]?.description === 'Echo text',
+      mcpTools.output
+    );
+    const mcpCall = await command('mcp call verify-mcp echo {"text":"hello mcp"}');
+    check(
+      'mcp call invokes a remote tool and returns its text content',
+      mcpCall.ok &&
+        mcpCall.output === 'mcp echo: hello mcp' &&
+        mcpCall.data?.result?.content?.[0]?.text === 'mcp echo: hello mcp',
+      mcpCall.output
+    );
+    const mcpDisabled = await command('mcp disable verify-mcp');
+    const mcpBlocked = await command('mcp test verify-mcp');
+    check(
+      'disabled MCP servers refuse network calls',
+      mcpDisabled.ok &&
+        mcpDisabled.data?.enabled === false &&
+        !mcpBlocked.ok &&
+        /disabled/.test(mcpBlocked.output),
+      mcpBlocked.output
+    );
+    const mcpEnabled = await command('mcp enable verify-mcp');
+    check(
+      'mcp enable restores the server',
+      mcpEnabled.ok && mcpEnabled.data?.enabled === true,
+      mcpEnabled.output
+    );
+    const mcpRemoved = await command('mcp remove verify-mcp');
+    const mcpAfter = await command('mcp list');
+    check(
+      'mcp remove deletes the server configuration',
+      mcpRemoved.ok &&
+        mcpRemoved.data?.removed === true &&
+        mcpAfter.ok &&
+        mcpAfter.data?.length === 0,
+      mcpRemoved.output
     );
 
     console.log(`\nALL ${steps.length} CHECKS PASSED`);

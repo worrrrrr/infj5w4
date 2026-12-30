@@ -210,6 +210,14 @@ export type PluginInfo = {
 	commands: Record<string, string>;
 };
 
+export type McpServerInfo = {
+	name: string;
+	url: string;
+	api_key_env?: string | null;
+	enabled: boolean;
+	added_at_ms: number;
+};
+
 export type ScheduleItem = {
 	name: string;
 	command: string;

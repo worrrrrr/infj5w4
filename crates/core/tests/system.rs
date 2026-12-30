@@ -2098,3 +2098,205 @@ fn settings_store_custom_instructions_and_shortcuts() {
     );
     reopened.shutdown().unwrap();
 }
+
+#[test]
+fn mcp_servers_add_test_tools_call_and_persist() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let mut handled = 0usize;
+        while handled < 9 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            let mut content_length = 0usize;
+            loop {
+                let mut header = String::new();
+                if reader.read_line(&mut header).unwrap() == 0 {
+                    break;
+                }
+                let trimmed = header.trim_end();
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = trimmed.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    content_length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0u8; content_length];
+            reader.read_exact(&mut body).unwrap();
+            let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let method = request["method"].as_str().unwrap_or("");
+            handled += 1;
+            let (status, extra_header, response_body) = match method {
+                "initialize" => (
+                    "200 OK",
+                    "Mcp-Session-Id: mock-session-1\r\n",
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "mock-mcp", "version": "1.0"}
+                        }
+                    })
+                    .to_string(),
+                ),
+                "notifications/initialized" => ("202 Accepted", "", String::new()),
+                "tools/list" => (
+                    "200 OK",
+                    "",
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "result": {
+                            "tools": [{
+                                "name": "echo",
+                                "description": "Echo text",
+                                "inputSchema": {"type": "object"}
+                            }]
+                        }
+                    })
+                    .to_string(),
+                ),
+                "tools/call" => {
+                    let text = request["params"]["arguments"]["text"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string();
+                    (
+                        "200 OK",
+                        "",
+                        serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": 3,
+                            "result": {
+                                "content": [{"type": "text", "text": format!("mcp echo: {text}")}]
+                            }
+                        })
+                        .to_string(),
+                    )
+                }
+                other => panic!("unexpected MCP method: {other}"),
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra_header}Content-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                response_body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.flush().unwrap();
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+    let url = format!("http://{addr}/mcp");
+
+    let empty = core.execute_line(&ctx, "mcp list");
+    assert!(empty.ok, "{}", empty.output);
+    assert_eq!(empty.data.as_array().unwrap().len(), 0);
+    let bad_name = core.execute_line(&ctx, &format!("mcp add bad/name {url}"));
+    assert!(!bad_name.ok);
+    assert!(
+        bad_name.output.contains("invalid MCP server name"),
+        "{}",
+        bad_name.output
+    );
+    let bad_url = core.execute_line(&ctx, "mcp add ok ftp://example.test/mcp");
+    assert!(!bad_url.ok);
+    assert!(
+        bad_url.output.contains("must start with http"),
+        "{}",
+        bad_url.output
+    );
+
+    let added = core.execute_line(&ctx, &format!("mcp add mock {url}"));
+    assert!(added.ok, "{}", added.output);
+    assert_eq!(added.data["name"], "mock");
+    assert_eq!(added.data["enabled"], true);
+    let duplicate = core.execute_line(&ctx, &format!("mcp add mock {url}"));
+    assert!(!duplicate.ok);
+    assert!(
+        duplicate.output.contains("already exists"),
+        "{}",
+        duplicate.output
+    );
+
+    let bad_env = core.execute_line(
+        &ctx,
+        &format!("mcp add bad-env {url} --api-key-env=WOR_MISSING_MCP_ENV"),
+    );
+    assert!(bad_env.ok, "{}", bad_env.output);
+    let missing_env = core.execute_line(&ctx, "mcp test bad-env");
+    assert!(!missing_env.ok);
+    assert!(
+        missing_env.output.contains("is not set"),
+        "{}",
+        missing_env.output
+    );
+
+    let tested = core.execute_line(&ctx, "mcp test mock");
+    assert!(tested.ok, "{}", tested.output);
+    assert_eq!(tested.data["ok"], true);
+    assert_eq!(tested.data["count"], 1);
+    assert_eq!(tested.data["tools"][0]["name"], "echo");
+    assert!(tested.output.contains("echo"), "{}", tested.output);
+
+    let tools = core.execute_line(&ctx, "mcp tools mock");
+    assert!(tools.ok, "{}", tools.output);
+    assert_eq!(tools.data["tools"][0]["name"], "echo");
+    assert_eq!(tools.data["tools"][0]["description"], "Echo text");
+
+    let called = core.execute_line(&ctx, r#"mcp call mock echo {"text":"hello mcp"}"#);
+    assert!(called.ok, "{}", called.output);
+    assert_eq!(called.output, "mcp echo: hello mcp");
+    assert_eq!(
+        called.data["result"]["content"][0]["text"],
+        "mcp echo: hello mcp"
+    );
+    server.join().unwrap();
+
+    let listed = core.execute_line(&ctx, "mcp list");
+    assert!(listed.ok, "{}", listed.output);
+    assert_eq!(listed.data.as_array().unwrap().len(), 2);
+    assert!(listed.output.contains("mock"), "{}", listed.output);
+
+    let disabled = core.execute_line(&ctx, "mcp disable mock");
+    assert!(disabled.ok, "{}", disabled.output);
+    assert_eq!(disabled.data["enabled"], false);
+    let blocked = core.execute_line(&ctx, "mcp test mock");
+    assert!(!blocked.ok);
+    assert!(blocked.output.contains("disabled"), "{}", blocked.output);
+    let enabled = core.execute_line(&ctx, "mcp enable mock");
+    assert!(enabled.ok);
+    assert_eq!(enabled.data["enabled"], true);
+
+    assert!(core.execute_line(&ctx, "mcp remove mock").ok);
+    assert!(!core.execute_line(&ctx, "mcp test mock").ok);
+    assert!(core.execute_line(&ctx, "mcp remove bad-env").ok);
+    let events = core.execute_line(&ctx, "events --limit=40");
+    assert!(events.output.contains("mcp_updated"), "{}", events.output);
+
+    // Registry persists across restarts.
+    assert!(
+        core.execute_line(&ctx, "mcp add persist-mcp http://127.0.0.1:1/mcp")
+            .ok
+    );
+    core.shutdown().unwrap();
+    drop(core);
+    let reopened = Core::bootstrap(test_config(dir.path())).unwrap();
+    reopened.initialize().unwrap();
+    let persisted = reopened.execute_line(&ctx, "mcp list");
+    assert_eq!(persisted.data.as_array().unwrap().len(), 1);
+    assert_eq!(persisted.data[0]["name"], "persist-mcp");
+    reopened.shutdown().unwrap();
+}

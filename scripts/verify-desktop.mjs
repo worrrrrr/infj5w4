@@ -84,6 +84,65 @@ const run = (args) => {
 function startMockProvider(port) {
   return new Promise((resolveStart, rejectStart) => {
     const server = createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/mcp') {
+        let body = '';
+        req.on('data', (chunk) => (body += chunk));
+        req.on('end', () => {
+          let rpc = {};
+          try {
+            rpc = JSON.parse(body);
+          } catch {
+            res.writeHead(400).end();
+            return;
+          }
+          const send = (payload, status = 200, headers = {}) => {
+            const text = payload === null ? '' : JSON.stringify(payload);
+            res.writeHead(status, {
+              'Content-Type': 'application/json',
+              'Content-Length': Buffer.byteLength(text),
+              ...headers
+            });
+            res.end(text);
+          };
+          if (rpc.method === 'initialize') {
+            send(
+              {
+                jsonrpc: '2.0',
+                id: rpc.id,
+                result: {
+                  protocolVersion: '2025-03-26',
+                  capabilities: { tools: {} },
+                  serverInfo: { name: 'ui-mcp', version: '1.0' }
+                }
+              },
+              200,
+              { 'Mcp-Session-Id': 'ui-mcp-session' }
+            );
+          } else if (rpc.method === 'notifications/initialized') {
+            send(null, 202);
+          } else if (rpc.method === 'tools/list') {
+            send({
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: {
+                tools: [
+                  { name: 'echo', description: 'Echo text', inputSchema: { type: 'object' } }
+                ]
+              }
+            });
+          } else if (rpc.method === 'tools/call') {
+            const text = rpc.params?.arguments?.text ?? '';
+            send({
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: { content: [{ type: 'text', text: `mcp echo: ${text}` }] }
+            });
+          } else {
+            send({ jsonrpc: '2.0', id: rpc.id ?? null, error: { code: -32601, message: 'not found' } });
+          }
+        });
+        return;
+      }
       if (req.method === 'GET' && req.url === '/v1/models') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ data: [{ id: 'ui-verify-model' }] }));
@@ -232,7 +291,7 @@ async function connectCdp(port) {
   return { ws, send, evaluate, pageErrors };
 }
 
-async function runUiTests(desktopUrl) {
+async function runUiTests(desktopUrl, mcpUrl) {
   const browserPath = findBrowser();
   if (!browserPath) {
     console.log('SKIP  headless browser UI checks (no Edge/Chrome found; set WOR_BROWSER_PATH)');
@@ -742,6 +801,63 @@ async function runUiTests(desktopUrl) {
       aliasResult === true
     );
 
+    // 2h. MCP tab: add an HTTP MCP server, test its tools, remove it.
+    await clickByText('.context-panel', '[role="tab"]', 'MCP');
+    await waitFor(`Boolean(document.querySelector('[aria-label="MCP name"]'))`, 'MCP tab');
+    await fill('[aria-label="MCP name"]', 'uimcp');
+    await fill('[aria-label="MCP URL"]', mcpUrl);
+    await sleep(120);
+    await click('[aria-label="Add MCP server"]');
+    const mcpListed = await waitFor(
+      `(() => {
+        const item = Array.from(document.querySelectorAll('.mcp-item')).find((node) =>
+          node.innerText.includes('uimcp')
+        );
+        return item ? item.innerText.slice(0, 160) : false;
+      })()`,
+      'MCP server added in UI',
+      15000
+    );
+    await evaluate(`(() => {
+      const item = Array.from(document.querySelectorAll('.mcp-item')).find((node) =>
+        node.innerText.includes('uimcp')
+      );
+      const button = item?.querySelector('button.mcp-test');
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`);
+    const mcpTested = await waitFor(
+      `(() => {
+        const item = Array.from(document.querySelectorAll('.mcp-item')).find((node) =>
+          node.innerText.includes('uimcp')
+        );
+        const result = item?.querySelector('.mcp-result')?.innerText || '';
+        return result.includes('echo') && result.includes('1 tool') ? result : false;
+      })()`,
+      'MCP test result in UI',
+      15000
+    );
+    check(
+      'headless UI: MCP tab adds a server and tests its remote tools (echo)',
+      typeof mcpListed === 'string' && String(mcpTested).includes('echo'),
+      String(mcpTested || '').slice(0, 110)
+    );
+    await evaluate(`(() => {
+      const item = Array.from(document.querySelectorAll('.mcp-item')).find((node) =>
+        node.innerText.includes('uimcp')
+      );
+      const button = item && Array.from(item.querySelectorAll('button')).find((node) => node.textContent.trim() === 'Remove');
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`);
+    const mcpRemoved = await waitFor(
+      `!Array.from(document.querySelectorAll('.mcp-item')).some((node) => node.innerText.includes('uimcp'))`,
+      'MCP server removed in UI'
+    );
+    check('headless UI: MCP tab removes the server', mcpRemoved === true);
+
     // 3. Automations tab: add a 1s recurring schedule, wait for ticker output, remove it.
     await clickByText('.context-panel', '[role="tab"]', 'Automations');
     await waitFor(`Boolean(document.querySelector('[aria-label="Automation name"]'))`, 'Automations tab');
@@ -1040,7 +1156,7 @@ try {
   // Headless UI end-to-end against the same server used by the WebView shell.
   const started = await startWorkspaceServer(dataDir);
   serverChild = started.child;
-  const uiRan = await runUiTests(started.url);
+  const uiRan = await runUiTests(started.url, `http://127.0.0.1:${providerPort}/mcp`);
   console.log(
     uiRan
       ? `\nALL ${steps.length} DESKTOP HEADLESS CHECKS PASSED (no window opened)`

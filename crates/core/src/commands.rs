@@ -124,6 +124,11 @@ fn builtin_specs() -> Vec<CommandSpec> {
             "settings <get|set|shortcuts> ...",
             "Read or update user settings (custom_instructions) and list keyboard shortcuts",
         ),
+        CommandSpec::new(
+            "mcp",
+            "mcp <list|add|test|tools|call|remove|enable|disable> ...",
+            "Manage MCP HTTP servers/connectors and call their tools",
+        ),
         CommandSpec::new("whoami", "whoami", "Show the current principal"),
     ]
 }
@@ -288,6 +293,7 @@ impl CommandRunner for Core {
             "plugin" => self.cmd_plugin(ctx, command),
             "session" => self.cmd_session(ctx, command),
             "settings" => self.cmd_settings(ctx, command),
+            "mcp" => self.cmd_mcp(ctx, command),
             "whoami" => self.cmd_whoami(ctx),
             other => {
                 let extensions = lock_rw(&self.inner.extensions).clone();
@@ -2224,6 +2230,191 @@ impl Core {
             }
             other => CommandResponse::err(format!(
                 "unknown settings action '{other}'. usage: settings <get|set|shortcuts> ..."
+            )),
+        }
+    }
+
+    fn cmd_mcp(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        let sub = command.arg(0).unwrap_or("list");
+        match sub {
+            "list" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let servers = self.mcp_servers();
+                let text = if servers.is_empty() {
+                    "no MCP servers configured".to_string()
+                } else {
+                    let mut text = format!(
+                        "{:<18} {:<8} {:<10} {}",
+                        "NAME", "ENABLED", "KEY_ENV", "URL"
+                    );
+                    for item in &servers {
+                        text.push_str(&format!(
+                            "\n{:<18} {:<8} {:<10} {}",
+                            item.name,
+                            if item.enabled { "yes" } else { "no" },
+                            item.api_key_env.as_deref().unwrap_or("-"),
+                            item.url
+                        ));
+                    }
+                    text
+                };
+                CommandResponse::ok_data(text, to_value(&servers))
+            }
+            "add" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let (Some(name), Some(url)) = (command.arg(1), command.arg(2)) else {
+                    return missing_arg("mcp add <name> <url> [--api-key-env=VAR]");
+                };
+                match self.add_mcp_server(name, url, command.flag("api-key-env")) {
+                    Ok(config) => CommandResponse::ok_data(
+                        format!("MCP server '{}' added ({})", config.name, config.url),
+                        to_value(&config),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "remove" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg("mcp remove <name>");
+                };
+                match self.remove_mcp_server(name) {
+                    Ok(()) => CommandResponse::ok_data(
+                        format!("removed MCP server '{name}'"),
+                        json!({"name": name, "removed": true}),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "enable" | "disable" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg("mcp enable|disable <name>");
+                };
+                match self.set_mcp_enabled(name, sub == "enable") {
+                    Ok(config) => CommandResponse::ok_data(
+                        format!(
+                            "MCP server '{}' {}",
+                            config.name,
+                            if config.enabled {
+                                "enabled"
+                            } else {
+                                "disabled"
+                            }
+                        ),
+                        to_value(&config),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "test" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg("mcp test <name>");
+                };
+                match self.test_mcp_server(name) {
+                    Ok(result) => {
+                        let tools = result["tools"].as_array().cloned().unwrap_or_default();
+                        let names: Vec<String> = tools
+                            .iter()
+                            .map(|tool| {
+                                let name = tool["name"].as_str().unwrap_or("");
+                                let description = tool["description"].as_str().unwrap_or("");
+                                if description.is_empty() {
+                                    name.to_string()
+                                } else {
+                                    format!("{name} ({description})")
+                                }
+                            })
+                            .collect();
+                        CommandResponse::ok_data(
+                            format!(
+                                "MCP server '{name}' ok: {} tool(s) — {}",
+                                result["count"].as_u64().unwrap_or(0),
+                                names.join(", ")
+                            ),
+                            result,
+                        )
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "tools" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg("mcp tools <name>");
+                };
+                match self.mcp_tools(name) {
+                    Ok(tools) => {
+                        let text = if tools.is_empty() {
+                            "no tools reported".to_string()
+                        } else {
+                            tools
+                                .iter()
+                                .map(|tool| {
+                                    if tool.description.is_empty() {
+                                        tool.name.clone()
+                                    } else {
+                                        format!("{} — {}", tool.name, tool.description)
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        };
+                        CommandResponse::ok_data(text, json!({"server": name, "tools": tools}))
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "call" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let (Some(name), Some(tool)) = (command.arg(1), command.arg(2)) else {
+                    return missing_arg("mcp call <server> <tool> [json-arguments]");
+                };
+                let arguments: Value = if command.args.len() > 3 {
+                    match serde_json::from_str(&command.args[3..].join(" ")) {
+                        Ok(value) => value,
+                        Err(err) => {
+                            return CommandResponse::err(format!(
+                                "tool arguments must be valid JSON: {err}"
+                            ));
+                        }
+                    }
+                } else {
+                    json!({})
+                };
+                match self.mcp_call_tool(name, tool, arguments) {
+                    Ok(result) => {
+                        let text = crate::mcp::content_text(&result);
+                        let shown = if text.is_empty() {
+                            serde_json::to_string_pretty(&result).unwrap_or_default()
+                        } else {
+                            text
+                        };
+                        CommandResponse::ok_data(
+                            shown,
+                            json!({"server": name, "tool": tool, "result": result}),
+                        )
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            other => CommandResponse::err(format!(
+                "unknown mcp action '{other}'. usage: mcp <list|add|test|tools|call|remove|enable|disable> ..."
             )),
         }
     }

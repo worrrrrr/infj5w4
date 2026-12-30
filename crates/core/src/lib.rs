@@ -15,6 +15,7 @@ mod commands;
 mod error;
 mod external;
 pub mod feedback;
+pub mod mcp;
 pub mod permissions;
 pub mod plugins;
 mod schedules;
@@ -50,6 +51,7 @@ pub use approvals::ToolApproval;
 pub use error::CoreError;
 pub use external::{ProcessBackend, RemoteBackend};
 pub use feedback::FeedbackRecord;
+pub use mcp::{McpServerConfig, McpTool};
 pub use plugins::{PluginInfo, PluginManifest};
 pub use schedules::Schedule;
 pub use skills::SkillInfo;
@@ -162,6 +164,7 @@ pub(crate) struct CoreInner {
     pub(crate) worktrees: Mutex<Vec<worktrees::WorktreeRecord>>,
     pub(crate) skills_state: Mutex<HashMap<String, bool>>,
     pub(crate) plugins_state: Mutex<HashMap<String, bool>>,
+    pub(crate) mcp_servers: Mutex<Vec<mcp::McpServerConfig>>,
 }
 
 impl CoreInner {
@@ -511,6 +514,12 @@ impl Core {
             .flatten()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
+        let mcp_servers: Vec<mcp::McpServerConfig> = storage
+            .get_kv("mcp_servers")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
 
         let inner = Arc::new(CoreInner {
             config: RwLock::new(config.clone()),
@@ -537,6 +546,7 @@ impl Core {
             worktrees: Mutex::new(worktree_records),
             skills_state: Mutex::new(skills_state),
             plugins_state: Mutex::new(plugins_state),
+            mcp_servers: Mutex::new(mcp_servers),
         });
         let core = Self { inner };
 
@@ -1370,6 +1380,116 @@ impl Core {
             }
         }
         Ok(None)
+    }
+
+    fn persist_mcp(&self, list: &[mcp::McpServerConfig]) {
+        if let Ok(raw) = serde_json::to_string(list) {
+            let _ = self.inner.storage.put_kv("mcp_servers", &raw);
+        }
+    }
+
+    /// Persisted MCP server configs in insertion order.
+    pub fn mcp_servers(&self) -> Vec<mcp::McpServerConfig> {
+        lock_mutex(&self.inner.mcp_servers).clone()
+    }
+
+    pub fn mcp_server(&self, name: &str) -> Option<mcp::McpServerConfig> {
+        lock_mutex(&self.inner.mcp_servers)
+            .iter()
+            .find(|item| item.name == name)
+            .cloned()
+    }
+
+    pub fn add_mcp_server(
+        &self,
+        name: &str,
+        url: &str,
+        api_key_env: Option<&str>,
+    ) -> Result<mcp::McpServerConfig, String> {
+        let config = mcp::config_for(name, url, api_key_env)?;
+        {
+            let mut guard = lock_mutex(&self.inner.mcp_servers);
+            if guard.iter().any(|item| item.name == config.name) {
+                return Err(format!("MCP server '{}' already exists", config.name));
+            }
+            guard.push(config.clone());
+            self.persist_mcp(&guard);
+        }
+        self.publish_event(
+            EventKind::McpUpdated,
+            json!({"name": config.name, "action": "added", "url": config.url}),
+        );
+        Ok(config)
+    }
+
+    pub fn remove_mcp_server(&self, name: &str) -> Result<(), String> {
+        let removed = {
+            let mut guard = lock_mutex(&self.inner.mcp_servers);
+            let before = guard.len();
+            guard.retain(|item| item.name != name);
+            if guard.len() == before {
+                return Err(format!("MCP server '{name}' not found"));
+            }
+            self.persist_mcp(&guard);
+            true
+        };
+        if removed {
+            self.publish_event(
+                EventKind::McpUpdated,
+                json!({"name": name, "action": "removed"}),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn set_mcp_enabled(
+        &self,
+        name: &str,
+        enabled: bool,
+    ) -> Result<mcp::McpServerConfig, String> {
+        let updated = {
+            let mut guard = lock_mutex(&self.inner.mcp_servers);
+            let Some(item) = guard.iter_mut().find(|item| item.name == name) else {
+                return Err(format!("MCP server '{name}' not found"));
+            };
+            item.enabled = enabled;
+            let updated = item.clone();
+            self.persist_mcp(&guard);
+            updated
+        };
+        self.publish_event(
+            EventKind::McpUpdated,
+            json!({"name": name, "action": if enabled { "enabled" } else { "disabled" }}),
+        );
+        Ok(updated)
+    }
+
+    pub fn mcp_tools(&self, name: &str) -> Result<Vec<mcp::McpTool>, String> {
+        let config = self
+            .mcp_server(name)
+            .ok_or_else(|| format!("MCP server '{name}' not found"))?;
+        mcp::list_tools(&config)
+    }
+
+    pub fn test_mcp_server(&self, name: &str) -> Result<Value, String> {
+        let config = self
+            .mcp_server(name)
+            .ok_or_else(|| format!("MCP server '{name}' not found"))?;
+        let tools = mcp::list_tools(&config)?;
+        Ok(json!({
+            "server": config.name,
+            "url": config.url,
+            "ok": true,
+            "count": tools.len(),
+            "tools": tools,
+        }))
+    }
+
+    pub fn mcp_call_tool(&self, name: &str, tool: &str, arguments: Value) -> Result<Value, String> {
+        let config = self
+            .mcp_server(name)
+            .ok_or_else(|| format!("MCP server '{name}' not found"))?;
+        mcp::call_tool(&config, tool, arguments)
     }
 
     /// All message feedback records sorted by session and message index.

@@ -55,6 +55,7 @@ pub enum EventKind {
     SkillUpdated,
     PluginUpdated,
     SettingsUpdated,
+    McpUpdated,
 }
 
 impl EventKind {
@@ -99,6 +100,7 @@ impl EventKind {
             EventKind::SkillUpdated => "skill_updated",
             EventKind::PluginUpdated => "plugin_updated",
             EventKind::SettingsUpdated => "settings_updated",
+            EventKind::McpUpdated => "mcp_updated",
         }
     }
 }
