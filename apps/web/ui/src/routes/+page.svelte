@@ -102,15 +102,42 @@
 	let readingDateInput: HTMLInputElement | undefined = $state();
 	let readingTimeInput: HTMLInputElement | undefined = $state();
 	let readingCityInput: HTMLInputElement | undefined = $state();
+	let readingAdvanceTimer: ReturnType<typeof setTimeout> | undefined;
+
+	function cancelReadingAdvance(): void {
+		if (readingAdvanceTimer !== undefined) {
+			clearTimeout(readingAdvanceTimer);
+			readingAdvanceTimer = undefined;
+		}
+	}
+
+	function scheduleReadingAdvance(
+		source: HTMLInputElement,
+		value: string,
+		target: HTMLInputElement | undefined
+	): void {
+		cancelReadingAdvance();
+		readingAdvanceTimer = setTimeout(() => {
+			readingAdvanceTimer = undefined;
+			// Only advance if the user stopped editing this field on the same value.
+			if (source.value === value && source.value.length > 0) target?.focus();
+		}, 1000);
+	}
 
 	function onReadingDateInput(event: Event): void {
 		const input = event.currentTarget as HTMLInputElement;
-		if (input.value.length === 10) readingTimeInput?.focus();
+		cancelReadingAdvance();
+		if (input.value.length === 10) {
+			scheduleReadingAdvance(input, input.value, readingTimeInput);
+		}
 	}
 
 	function onReadingTimeInput(event: Event): void {
 		const input = event.currentTarget as HTMLInputElement;
-		if (input.value.length >= 5) readingCityInput?.focus();
+		cancelReadingAdvance();
+		if (input.value.length >= 5) {
+			scheduleReadingAdvance(input, input.value, readingCityInput);
+		}
 	}
 
 	function onReadingDateKeydown(event: KeyboardEvent): void {
