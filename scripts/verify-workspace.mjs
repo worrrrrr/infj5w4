@@ -1039,6 +1039,50 @@ async function main() {
       workspaceEscape.output
     );
 
+    // Document preview: PDF + Office text extraction inside the workspace.
+    const pdfPreview = await command(
+      'run document.preview {"path":"docs/fixtures/sample.pdf"}'
+    );
+    check(
+      'document.preview extracts text from a PDF fixture',
+      pdfPreview.ok &&
+        pdfPreview.data?.output?.kind === 'pdf' &&
+        String(pdfPreview.data?.output?.text).includes('WOR PDF Preview') &&
+        pdfPreview.data?.output?.truncated === false,
+      `${pdfPreview.data?.output?.kind} chars=${pdfPreview.data?.output?.chars}`
+    );
+    const docxPreview = await command(
+      'run document.preview {"path":"docs/fixtures/sample.docx"}'
+    );
+    check(
+      'document.preview extracts text from a DOCX fixture',
+      docxPreview.ok &&
+        docxPreview.data?.output?.kind === 'docx' &&
+        String(docxPreview.data?.output?.text).includes('WOR DOCX Preview') &&
+        String(docxPreview.data?.output?.text).includes('Second paragraph'),
+      `${docxPreview.data?.output?.kind} chars=${docxPreview.data?.output?.chars}`
+    );
+    const docUnsupported = await command('run document.preview {"path":"README.md"}');
+    check(
+      'document.preview rejects unsupported document types',
+      !docUnsupported.ok && /unsupported document type/.test(docUnsupported.output),
+      docUnsupported.output.slice(0, 120)
+    );
+    const docEscape = await command('run document.preview {"path":"../escape.pdf"}');
+    check(
+      'document.preview rejects path traversal',
+      !docEscape.ok && /must stay inside the workspace/.test(docEscape.output),
+      docEscape.output.slice(0, 120)
+    );
+    const docMissing = await command(
+      'run document.preview {"path":"docs/fixtures/missing.pdf"}'
+    );
+    check(
+      'document.preview reports missing files',
+      !docMissing.ok && /cannot access/.test(docMissing.output),
+      docMissing.output.slice(0, 100)
+    );
+
     // Browser backend: bounded HTTP fetch with title/text extraction.
     const browserPage = await command(
       `run browser.fetch {"url":"http://127.0.0.1:${providerPort}/page"}`

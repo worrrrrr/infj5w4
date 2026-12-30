@@ -992,6 +992,54 @@ async function runUiTests(desktopUrl, mcpUrl) {
     );
     check('headless UI: Docs tab renders Markdown preview of README.md', docPreview === true);
 
+    // 4b2. Docs tab: PDF and DOCX document preview via document.preview.
+    const clickPanelOpen = () =>
+      evaluate(`(() => {
+        const buttons = Array.from(document.querySelectorAll('.context-panel button'));
+        const target = buttons.find(
+          (button) => button.textContent.trim() === 'Open' && button.offsetParent !== null
+        );
+        if (!target) return false;
+        target.click();
+        return true;
+      })()`);
+    await fill('[aria-label="Document path"]', 'docs/fixtures/sample.pdf');
+    await sleep(120);
+    await clickPanelOpen();
+    const pdfPreviewUi = await waitFor(
+      `(() => {
+        const source = document.querySelector('.doc-source')?.innerText || '';
+        const head = document.querySelector('.doc-head')?.innerText || '';
+        return source.includes('WOR PDF Preview') && head.toLowerCase().includes('pdf') ? source.slice(0, 80) : false;
+      })()`,
+      'PDF preview in Docs tab',
+      15000
+    );
+    check(
+      'headless UI: Docs tab extracts and previews a PDF document',
+      String(pdfPreviewUi).includes('WOR PDF Preview'),
+      String(pdfPreviewUi || '').split('\n')[0]
+    );
+    await fill('[aria-label="Document path"]', 'docs/fixtures/sample.docx');
+    await sleep(120);
+    await clickPanelOpen();
+    const docxPreviewUi = await waitFor(
+      `(() => {
+        const source = document.querySelector('.doc-source')?.innerText || '';
+        const head = document.querySelector('.doc-head')?.innerText || '';
+        return source.includes('WOR DOCX Preview') && head.toLowerCase().includes('docx')
+          ? source.slice(0, 100)
+          : false;
+      })()`,
+      'DOCX preview in Docs tab',
+      15000
+    );
+    check(
+      'headless UI: Docs tab extracts and previews a DOCX document',
+      String(docxPreviewUi).includes('WOR DOCX Preview'),
+      String(docxPreviewUi || '').split('\n')[0]
+    );
+
     // 4c. Browser tab fetches the workspace page via browser.fetch.
     await clickByText('.context-panel', '[role="tab"]', 'Browser');
     await waitFor(`Boolean(document.querySelector('[aria-label="Browser URL"]'))`, 'Browser tab');

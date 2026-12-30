@@ -44,6 +44,8 @@ impl FilesBackend {
                     Capability::new(FILES_LIST_CAPABILITY).expect("valid built-in capability"),
                     Capability::new(FILES_READ_CAPABILITY).expect("valid built-in capability"),
                     Capability::new(FILES_WRITE_CAPABILITY).expect("valid built-in capability"),
+                    Capability::new(crate::document::DOCUMENT_PREVIEW_CAPABILITY)
+                        .expect("valid built-in capability"),
                 ],
             ),
         }
@@ -60,6 +62,7 @@ impl Backend for FilesBackend {
             FILES_LIST_CAPABILITY => list(task),
             FILES_READ_CAPABILITY => read(task),
             FILES_WRITE_CAPABILITY => write(task),
+            crate::document::DOCUMENT_PREVIEW_CAPABILITY => crate::document::preview(task),
             other => Err(BackendError::unsupported(format!(
                 "{} does not support {other}",
                 self.descriptor.id
@@ -72,7 +75,7 @@ impl Backend for FilesBackend {
     }
 }
 
-fn root_for(task: &Task) -> Result<PathBuf, BackendError> {
+pub(crate) fn root_for(task: &Task) -> Result<PathBuf, BackendError> {
     let base = std::env::current_dir()
         .map_err(|e| BackendError::execution(format!("cannot determine working directory: {e}")))?;
     let raw = task
@@ -108,7 +111,7 @@ fn root_for(task: &Task) -> Result<PathBuf, BackendError> {
 
 /// Normalize `raw` as a workspace-relative path, rejecting absolute paths and
 /// any `..` component.
-fn relative_path(raw: Option<&str>) -> Result<PathBuf, BackendError> {
+pub(crate) fn relative_path(raw: Option<&str>) -> Result<PathBuf, BackendError> {
     let raw = raw.unwrap_or("").trim().replace('\\', "/");
     let trimmed = raw.trim_end_matches('/');
     if trimmed.is_empty() || trimmed == "." {
@@ -135,7 +138,7 @@ fn relative_path(raw: Option<&str>) -> Result<PathBuf, BackendError> {
     Ok(out)
 }
 
-fn resolve(root: &Path, rel: &Path) -> Result<PathBuf, BackendError> {
+pub(crate) fn resolve(root: &Path, rel: &Path) -> Result<PathBuf, BackendError> {
     let joined = root.join(rel);
     let canonical = fs::canonicalize(&joined)
         .map_err(|e| BackendError::execution(format!("cannot access '{}': {e}", rel.display())))?;
@@ -149,7 +152,7 @@ fn resolve(root: &Path, rel: &Path) -> Result<PathBuf, BackendError> {
 }
 
 /// POSIX-style path relative to the workspace root, used in API payloads.
-fn display_rel(root: &Path, path: &Path) -> String {
+pub(crate) fn display_rel(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
         .components()
@@ -573,6 +576,6 @@ mod tests {
 
         let descriptor = backend.descriptor();
         assert_eq!(descriptor.id, "embedded.files");
-        assert_eq!(descriptor.capabilities.len(), 3);
+        assert_eq!(descriptor.capabilities.len(), 4);
     }
 }

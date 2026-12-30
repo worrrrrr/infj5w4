@@ -7,7 +7,14 @@
 
 	let { session = 'web' }: { session?: string } = $props();
 
-	type Doc = { path: string; size: number; content: string; binary: boolean; truncated: boolean };
+	type Doc = {
+		path: string;
+		size: number;
+		content: string;
+		binary: boolean;
+		truncated: boolean;
+		kind?: string;
+	};
 	let pathInput = $state('README.md');
 	let doc = $state<Doc | null>(null);
 	let loading = $state(false);
@@ -16,6 +23,7 @@
 
 	let kind = $derived.by(() => {
 		if (!doc) return 'text';
+		if (doc.kind) return doc.kind;
 		const path = doc.path.toLowerCase();
 		if (path.endsWith('.md') || path.endsWith('.markdown')) return 'markdown';
 		if (path.endsWith('.json')) return 'json';
@@ -44,6 +52,36 @@
 		loading = true;
 		error = null;
 		try {
+			if (/\.(pdf|docx|xlsx|pptx)$/i.test(target)) {
+				const payload = quoteArg(JSON.stringify({ path: target, max_chars: 60000 }));
+				const response = await executeCommand(
+					`run document.preview ${payload} --session=${quoteArg(session)}`
+				);
+				const task = response.data as {
+					output?: {
+						path?: string;
+						kind?: string;
+						text?: string;
+						truncated?: boolean;
+						bytes?: number;
+					};
+					error?: { message?: string };
+				} | null;
+				if (!response.ok || task?.error || !task?.output || typeof task.output.text !== 'string') {
+					error = task?.error?.message ?? (response.output || 'อ่านเอกสารไม่สำเร็จ');
+					return;
+				}
+				doc = {
+					path: task.output.path ?? target,
+					size: task.output.bytes ?? 0,
+					content: task.output.text,
+					binary: false,
+					truncated: Boolean(task.output.truncated),
+					kind: task.output.kind ?? 'document'
+				};
+				view = 'preview';
+				return;
+			}
 			const payload = quoteArg(JSON.stringify({ path: target, max_bytes: 262144 }));
 			const response = await executeCommand(`run files.read ${payload} --session=${quoteArg(session)}`);
 			const task = response.data as FilesTask | null;
@@ -78,7 +116,7 @@
 			type="text"
 			class="panel-input mono"
 			bind:value={pathInput}
-			placeholder="README.md / docs/FEATURES.md / data.json"
+			placeholder="README.md / sample.pdf / sample.docx / data.json"
 			aria-label="Document path"
 			onkeydown={(event) => {
 				if (event.key === 'Enter') {
@@ -95,6 +133,8 @@
 		<button type="button" class="panel-btn" onclick={() => void openDoc('README.md')}>README.md</button>
 		<button type="button" class="panel-btn" onclick={() => void openDoc('docs/FEATURES.md')}>FEATURES.md</button>
 		<button type="button" class="panel-btn" onclick={() => void openDoc('Cargo.toml')}>Cargo.toml</button>
+		<button type="button" class="panel-btn" onclick={() => void openDoc('docs/fixtures/sample.pdf')}>sample.pdf</button>
+		<button type="button" class="panel-btn" onclick={() => void openDoc('docs/fixtures/sample.docx')}>sample.docx</button>
 	</div>
 	{#if error}
 		<p class="files-error small" role="alert">{error}</p>

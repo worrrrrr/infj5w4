@@ -6,6 +6,7 @@
 
 pub mod browser;
 mod command;
+pub mod document;
 pub mod files;
 mod runner;
 mod shell;
