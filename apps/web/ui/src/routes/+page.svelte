@@ -57,6 +57,7 @@
 	import ContextPanel from '#lib/components/ContextPanel.svelte';
 	import FilesPanel from '#lib/components/FilesPanel.svelte';
 	import OverviewPanel from '#lib/components/OverviewPanel.svelte';
+	import PluginsPanel from '#lib/components/PluginsPanel.svelte';
 	import ReadingPanel from '#lib/components/ReadingPanel.svelte';
 	import SessionsPanel from '#lib/components/SessionsPanel.svelte';
 	import SubagentsPanel from '#lib/components/SubagentsPanel.svelte';
@@ -1269,6 +1270,7 @@
 						<TabsTab value="approvals">Approvals</TabsTab>
 						<TabsTab value="subagents">Subagents</TabsTab>
 						<TabsTab value="worktrees">Worktrees</TabsTab>
+						<TabsTab value="plugins">Plugins</TabsTab>
 						<TabsTab value="terminal">Terminal</TabsTab>
 						<TabsTab value="events">Events</TabsTab>
 					</TabsList>
@@ -1325,6 +1327,10 @@
 
 					<TabsPanel value="worktrees">
 						<WorktreesPanel session={chatSession} onrefresh={() => refreshAll(true)} />
+					</TabsPanel>
+
+					<TabsPanel value="plugins">
+						<PluginsPanel session={chatSession} onrefresh={() => refreshAll(true)} />
 					</TabsPanel>
 
 					<TabsPanel value="terminal">

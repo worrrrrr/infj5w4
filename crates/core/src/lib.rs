@@ -16,7 +16,9 @@ mod error;
 mod external;
 pub mod feedback;
 pub mod permissions;
+pub mod plugins;
 mod schedules;
+pub mod skills;
 mod tasks;
 pub mod worktrees;
 
@@ -48,7 +50,9 @@ pub use approvals::ToolApproval;
 pub use error::CoreError;
 pub use external::{ProcessBackend, RemoteBackend};
 pub use feedback::FeedbackRecord;
+pub use plugins::{PluginInfo, PluginManifest};
 pub use schedules::Schedule;
+pub use skills::SkillInfo;
 pub use tasks::TaskOutcome;
 pub use worktrees::WorktreeRecord;
 
@@ -156,6 +160,8 @@ pub(crate) struct CoreInner {
     pub(crate) approvals: Mutex<Vec<approvals::ToolApproval>>,
     pub(crate) feedback: Mutex<HashMap<String, feedback::FeedbackRecord>>,
     pub(crate) worktrees: Mutex<Vec<worktrees::WorktreeRecord>>,
+    pub(crate) skills_state: Mutex<HashMap<String, bool>>,
+    pub(crate) plugins_state: Mutex<HashMap<String, bool>>,
 }
 
 impl CoreInner {
@@ -493,6 +499,18 @@ impl Core {
             .flatten()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
+        let skills_state: HashMap<String, bool> = storage
+            .get_kv("skills_state")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        let plugins_state: HashMap<String, bool> = storage
+            .get_kv("plugins_state")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
 
         let inner = Arc::new(CoreInner {
             config: RwLock::new(config.clone()),
@@ -517,6 +535,8 @@ impl Core {
             approvals: Mutex::new(approval_list),
             feedback: Mutex::new(feedback_map),
             worktrees: Mutex::new(worktree_records),
+            skills_state: Mutex::new(skills_state),
+            plugins_state: Mutex::new(plugins_state),
         });
         let core = Self { inner };
 
@@ -1045,6 +1065,268 @@ impl Core {
             }),
         );
         Ok(record)
+    }
+
+    fn persist_bool_map(&self, key: &str, map: &HashMap<String, bool>) {
+        if let Ok(raw) = serde_json::to_string(map) {
+            let _ = self.inner.storage.put_kv(key, &raw);
+        }
+    }
+
+    /// Discovered skills (data dir, workspace `skills/`, `.agents/skills/`).
+    pub fn skills(&self, root: Option<&str>) -> Vec<skills::SkillInfo> {
+        let state = lock_mutex(&self.inner.skills_state).clone();
+        skills::discover(&self.inner.data_dir, root, &state)
+    }
+
+    pub fn set_skill_enabled(
+        &self,
+        name: &str,
+        enabled: bool,
+        root: Option<&str>,
+    ) -> Result<skills::SkillInfo, String> {
+        let Some(mut skill) = self.skills(root).into_iter().find(|item| item.name == name) else {
+            return Err(format!("skill '{name}' not found"));
+        };
+        {
+            let mut guard = lock_mutex(&self.inner.skills_state);
+            if enabled {
+                guard.remove(name);
+            } else {
+                guard.insert(name.to_string(), false);
+            }
+            self.persist_bool_map("skills_state", &guard);
+        }
+        skill.enabled = enabled;
+        self.publish_event(
+            EventKind::SkillUpdated,
+            json!({"name": name, "enabled": enabled, "action": "toggle"}),
+        );
+        Ok(skill)
+    }
+
+    pub fn skill_content(
+        &self,
+        name: &str,
+        root: Option<&str>,
+    ) -> Result<(skills::SkillInfo, String), String> {
+        let Some(skill) = self.skills(root).into_iter().find(|item| item.name == name) else {
+            return Err(format!("skill '{name}' not found"));
+        };
+        let content = fs::read_to_string(&skill.path)
+            .map_err(|err| format!("cannot read '{}': {err}", skill.path))?;
+        Ok((skill, content))
+    }
+
+    pub fn install_skill(
+        &self,
+        source: &str,
+        name_override: Option<&str>,
+        force: bool,
+    ) -> Result<skills::SkillInfo, String> {
+        let (source_path, content) = skills::read_source(source)?;
+        let name = match name_override
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(value) => value.to_string(),
+            None => {
+                let fallback = source_path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or("skill");
+                skills::parse_skill(&content, fallback).0
+            }
+        };
+        skills::validate_name(&name)?;
+        let target_dir = self.inner.data_dir.join("skills").join(&name);
+        if target_dir.exists() && !force {
+            return Err(format!(
+                "skill '{name}' already installed (use --force to replace)"
+            ));
+        }
+        fs::create_dir_all(&target_dir)
+            .map_err(|err| format!("cannot create skill directory: {err}"))?;
+        let file = target_dir.join(skills::SKILL_FILE);
+        let stored = skills::ensure_name(&content, &name);
+        fs::write(&file, &stored).map_err(|err| format!("cannot write skill file: {err}"))?;
+        {
+            let mut guard = lock_mutex(&self.inner.skills_state);
+            guard.remove(&name);
+            self.persist_bool_map("skills_state", &guard);
+        }
+        self.publish_event(
+            EventKind::SkillUpdated,
+            json!({"name": name, "enabled": true, "action": "installed"}),
+        );
+        let description = skills::parse_skill(&content, &name).1;
+        Ok(skills::SkillInfo {
+            name,
+            description,
+            path: file.display().to_string(),
+            source: "data".to_string(),
+            enabled: true,
+            installed: true,
+        })
+    }
+
+    pub fn remove_skill(&self, name: &str) -> Result<(), String> {
+        skills::validate_name(name)?;
+        let target_dir = self.inner.data_dir.join("skills").join(name);
+        if !target_dir.exists() {
+            return Err(format!("installed skill '{name}' not found"));
+        }
+        fs::remove_dir_all(&target_dir)
+            .map_err(|err| format!("cannot remove skill directory: {err}"))?;
+        {
+            let mut guard = lock_mutex(&self.inner.skills_state);
+            guard.remove(name);
+            self.persist_bool_map("skills_state", &guard);
+        }
+        self.publish_event(
+            EventKind::SkillUpdated,
+            json!({"name": name, "action": "removed"}),
+        );
+        Ok(())
+    }
+
+    /// Discovered plugins (data dir + workspace `plugins/`).
+    pub fn plugins(&self, root: Option<&str>) -> Vec<plugins::PluginInfo> {
+        let state = lock_mutex(&self.inner.plugins_state).clone();
+        plugins::discover(&self.inner.data_dir, root, &state)
+    }
+
+    pub fn install_plugin(
+        &self,
+        source: &str,
+        manifest_json: Option<&str>,
+        force: bool,
+    ) -> Result<plugins::PluginInfo, String> {
+        let manifest = match manifest_json {
+            Some(raw) => {
+                let mut value: Value = serde_json::from_str(raw)
+                    .map_err(|err| format!("invalid plugin manifest JSON: {err}"))?;
+                if !value.is_object() {
+                    return Err("plugin manifest must be a JSON object".to_string());
+                }
+                value["name"] = json!(source.trim());
+                plugins::parse_manifest(&value.to_string())?
+            }
+            None => {
+                let raw_path = PathBuf::from(source.trim());
+                let path = if raw_path.is_absolute() {
+                    raw_path
+                } else {
+                    std::env::current_dir()
+                        .map_err(|err| format!("cannot determine working directory: {err}"))?
+                        .join(raw_path)
+                };
+                let file = if path.is_dir() {
+                    path.join(plugins::PLUGIN_FILE)
+                } else {
+                    path
+                };
+                let raw = fs::read_to_string(&file)
+                    .map_err(|err| format!("cannot read '{}': {err}", file.display()))?;
+                plugins::parse_manifest(&raw)?
+            }
+        };
+        let name = manifest.name.clone();
+        let target_dir = self.inner.data_dir.join("plugins").join(&name);
+        if target_dir.exists() && !force {
+            return Err(format!(
+                "plugin '{name}' already installed (use --force to replace)"
+            ));
+        }
+        fs::create_dir_all(&target_dir)
+            .map_err(|err| format!("cannot create plugin directory: {err}"))?;
+        let file = target_dir.join(plugins::PLUGIN_FILE);
+        let rendered = serde_json::to_string_pretty(&manifest)
+            .map_err(|err| format!("cannot encode plugin manifest: {err}"))?;
+        fs::write(&file, rendered).map_err(|err| format!("cannot write plugin manifest: {err}"))?;
+        {
+            let mut guard = lock_mutex(&self.inner.plugins_state);
+            guard.remove(&name);
+            self.persist_bool_map("plugins_state", &guard);
+        }
+        self.publish_event(
+            EventKind::PluginUpdated,
+            json!({"name": name, "enabled": true, "action": "installed"}),
+        );
+        Ok(plugins::PluginInfo {
+            name,
+            version: manifest.version,
+            description: manifest.description,
+            path: file.display().to_string(),
+            source: "data".to_string(),
+            enabled: true,
+            installed: true,
+            commands: manifest.commands,
+        })
+    }
+
+    pub fn set_plugin_enabled(
+        &self,
+        name: &str,
+        enabled: bool,
+        root: Option<&str>,
+    ) -> Result<plugins::PluginInfo, String> {
+        let Some(mut plugin) = self
+            .plugins(root)
+            .into_iter()
+            .find(|item| item.name == name)
+        else {
+            return Err(format!("plugin '{name}' not found"));
+        };
+        {
+            let mut guard = lock_mutex(&self.inner.plugins_state);
+            if enabled {
+                guard.remove(name);
+            } else {
+                guard.insert(name.to_string(), false);
+            }
+            self.persist_bool_map("plugins_state", &guard);
+        }
+        plugin.enabled = enabled;
+        self.publish_event(
+            EventKind::PluginUpdated,
+            json!({"name": name, "enabled": enabled, "action": "toggle"}),
+        );
+        Ok(plugin)
+    }
+
+    pub fn remove_plugin(&self, name: &str) -> Result<(), String> {
+        plugins::validate_plugin_name(name)?;
+        let target_dir = self.inner.data_dir.join("plugins").join(name);
+        if !target_dir.exists() {
+            return Err(format!("installed plugin '{name}' not found"));
+        }
+        fs::remove_dir_all(&target_dir)
+            .map_err(|err| format!("cannot remove plugin directory: {err}"))?;
+        {
+            let mut guard = lock_mutex(&self.inner.plugins_state);
+            guard.remove(name);
+            self.persist_bool_map("plugins_state", &guard);
+        }
+        self.publish_event(
+            EventKind::PluginUpdated,
+            json!({"name": name, "action": "removed"}),
+        );
+        Ok(())
+    }
+
+    /// Resolve an enabled plugin command alias into a WOR command line.
+    pub fn resolve_plugin_command(
+        &self,
+        alias: &str,
+        raw_args: &str,
+    ) -> Result<Option<String>, String> {
+        for plugin in self.plugins(None).into_iter().filter(|item| item.enabled) {
+            if let Some(template) = plugin.commands.get(alias) {
+                return Ok(Some(plugins::expand_template(template, raw_args)));
+            }
+        }
+        Ok(None)
     }
 
     /// All message feedback records sorted by session and message index.

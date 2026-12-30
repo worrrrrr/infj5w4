@@ -2,6 +2,10 @@
 //! `CommandRunner` implementation on the core.
 
 use crate::{Core, Schedule, ToolApproval, approvals, lock_mutex, lock_rw, permissions, schedules};
+
+std::thread_local! {
+    static PLUGIN_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
 use serde::Serialize;
 use serde_json::{Value, json};
 use wor_command::{
@@ -98,6 +102,16 @@ fn builtin_specs() -> Vec<CommandSpec> {
             "worktree",
             "worktree <list|create|remove> ...",
             "Manage git worktrees per session (create under data_dir/worktrees, list, remove)",
+        ),
+        CommandSpec::new(
+            "skills",
+            "skills <list|show|enable|disable|install|remove> ...",
+            "Discover, install, enable/disable or remove SKILL.md skill bundles",
+        ),
+        CommandSpec::new(
+            "plugin",
+            "plugin <list|show|enable|disable|install|remove> ...",
+            "Manage command-alias plugins (manifests with commands mapping)",
         ),
         CommandSpec::new("whoami", "whoami", "Show the current principal"),
     ]
@@ -259,12 +273,37 @@ impl CommandRunner for Core {
             "approvals" => self.cmd_approvals(ctx, command),
             "feedback" => self.cmd_feedback(ctx, command),
             "worktree" => self.cmd_worktree(ctx, command),
+            "skills" => self.cmd_skills(ctx, command),
+            "plugin" => self.cmd_plugin(ctx, command),
             "whoami" => self.cmd_whoami(ctx),
             other => {
                 let extensions = lock_rw(&self.inner.extensions).clone();
                 for extension in extensions {
                     if let Some(response) = extension.run(ctx, command) {
                         return response;
+                    }
+                }
+                // Plugin command aliases: an enabled plugin can map an unknown
+                // command name to a WOR command line (with `{args}` expansion).
+                let raw_args = command.args.join(" ");
+                match self.resolve_plugin_command(other, &raw_args) {
+                    Ok(Some(line)) => {
+                        let depth = PLUGIN_DEPTH.with(|cell| cell.get());
+                        if depth >= 4 {
+                            return CommandResponse::err(format!(
+                                "error: plugin command '{other}' recursion limit exceeded"
+                            ));
+                        }
+                        PLUGIN_DEPTH.with(|cell| cell.set(depth + 1));
+                        let response = self.execute_line(ctx, &line);
+                        PLUGIN_DEPTH.with(|cell| cell.set(depth));
+                        return response;
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        return CommandResponse::err(format!(
+                            "error: plugin command '{other}': {err}"
+                        ));
                     }
                 }
                 CommandResponse::err(format!(
@@ -1693,6 +1732,231 @@ impl Core {
             }
             other => CommandResponse::err(format!(
                 "unknown worktree action '{other}'. usage: worktree <list|create|remove> ..."
+            )),
+        }
+    }
+
+    fn cmd_skills(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        let sub = command.arg(0).unwrap_or("list");
+        let root = command.flag("root");
+        match sub {
+            "list" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let list = self.skills(root);
+                let text = if list.is_empty() {
+                    "no skills found".to_string()
+                } else {
+                    let mut text = format!(
+                        "{:<20} {:<8} {:<8} {}",
+                        "NAME", "SOURCE", "ENABLED", "DESCRIPTION"
+                    );
+                    for item in &list {
+                        let desc: String = item.description.chars().take(80).collect();
+                        text.push_str(&format!(
+                            "\n{:<20} {:<8} {:<8} {}",
+                            item.name,
+                            item.source,
+                            if item.enabled { "yes" } else { "no" },
+                            desc
+                        ));
+                    }
+                    text
+                };
+                CommandResponse::ok_data(text, to_value(&list))
+            }
+            "show" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg("skills show <name> [--root=path]");
+                };
+                match self.skill_content(name, root) {
+                    Ok((skill, content)) => CommandResponse::ok_data(
+                        content.clone(),
+                        json!({"skill": skill, "content": content}),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "enable" | "disable" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg("skills enable|disable <name> [--root=path]");
+                };
+                let enabled = sub == "enable";
+                match self.set_skill_enabled(name, enabled, root) {
+                    Ok(skill) => CommandResponse::ok_data(
+                        format!(
+                            "skill '{}' {}",
+                            skill.name,
+                            if enabled { "enabled" } else { "disabled" }
+                        ),
+                        to_value(&skill),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "install" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(source) = command.arg(1) else {
+                    return missing_arg(
+                        "skills install <source-dir-or-SKILL.md> [--name=name] [--force]",
+                    );
+                };
+                match self.install_skill(source, command.flag("name"), command.flag_bool("force")) {
+                    Ok(skill) => CommandResponse::ok_data(
+                        format!("installed skill '{}' at {}", skill.name, skill.path),
+                        to_value(&skill),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "remove" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg("skills remove <name>");
+                };
+                match self.remove_skill(name) {
+                    Ok(()) => CommandResponse::ok_data(
+                        format!("removed installed skill '{name}'"),
+                        json!({"name": name, "removed": true}),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            other => CommandResponse::err(format!(
+                "unknown skills action '{other}'. usage: skills <list|show|enable|disable|install|remove> ..."
+            )),
+        }
+    }
+
+    fn cmd_plugin(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        let sub = command.arg(0).unwrap_or("list");
+        let root = command.flag("root");
+        match sub {
+            "list" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let list = self.plugins(root);
+                let text = if list.is_empty() {
+                    "no plugins installed".to_string()
+                } else {
+                    let mut text = format!(
+                        "{:<18} {:<8} {:<8} {:<8} {}",
+                        "NAME", "VERSION", "SOURCE", "ENABLED", "COMMANDS"
+                    );
+                    for item in &list {
+                        text.push_str(&format!(
+                            "\n{:<18} {:<8} {:<8} {:<8} {}",
+                            item.name,
+                            item.version,
+                            item.source,
+                            if item.enabled { "yes" } else { "no" },
+                            item.commands.keys().cloned().collect::<Vec<_>>().join(",")
+                        ));
+                    }
+                    text
+                };
+                CommandResponse::ok_data(text, to_value(&list))
+            }
+            "show" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg("plugin show <name>");
+                };
+                match self
+                    .plugins(root)
+                    .into_iter()
+                    .find(|item| item.name == name)
+                {
+                    Some(plugin) => CommandResponse::ok_data(
+                        serde_json::to_string_pretty(&plugin).unwrap_or_default(),
+                        to_value(&plugin),
+                    ),
+                    None => CommandResponse::err(format!("plugin '{name}' not found")),
+                }
+            }
+            "enable" | "disable" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg("plugin enable|disable <name>");
+                };
+                let enabled = sub == "enable";
+                match self.set_plugin_enabled(name, enabled, root) {
+                    Ok(plugin) => CommandResponse::ok_data(
+                        format!(
+                            "plugin '{}' {}",
+                            plugin.name,
+                            if enabled { "enabled" } else { "disabled" }
+                        ),
+                        to_value(&plugin),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "install" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(first) = command.arg(1) else {
+                    return missing_arg(
+                        "plugin install <name> {\"commands\":{\"alias\":\"...\"}} | <plugin.json-or-dir>",
+                    );
+                };
+                let manifest_json = if command.args.len() >= 3 {
+                    Some(command.args[2..].join(" "))
+                } else {
+                    None
+                };
+                match self.install_plugin(
+                    first,
+                    manifest_json.as_deref(),
+                    command.flag_bool("force"),
+                ) {
+                    Ok(plugin) => CommandResponse::ok_data(
+                        format!(
+                            "installed plugin '{}' v{} ({} command alias{})",
+                            plugin.name,
+                            plugin.version,
+                            plugin.commands.len(),
+                            if plugin.commands.len() == 1 { "" } else { "es" }
+                        ),
+                        to_value(&plugin),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "remove" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg("plugin remove <name>");
+                };
+                match self.remove_plugin(name) {
+                    Ok(()) => CommandResponse::ok_data(
+                        format!("removed installed plugin '{name}'"),
+                        json!({"name": name, "removed": true}),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            other => CommandResponse::err(format!(
+                "unknown plugin action '{other}'. usage: plugin <list|show|enable|disable|install|remove> ..."
             )),
         }
     }

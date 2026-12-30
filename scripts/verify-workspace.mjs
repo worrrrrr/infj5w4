@@ -807,6 +807,132 @@ async function main() {
       browserBad.output.slice(0, 120)
     );
 
+    // Skills manager: discover SKILL.md bundles, toggle, install/remove.
+    const skillsList = await command('skills list');
+    check(
+      'skills list discovers workspace .agents skill ui-sdk',
+      skillsList.ok &&
+        skillsList.data?.some(
+          (item) =>
+            item.name === 'ui-sdk' &&
+            item.source === 'agents' &&
+            item.enabled === true &&
+            String(item.description).includes('ui-sdk')
+        ),
+      skillsList.output.split('\n').slice(0, 3).join(' | ')
+    );
+    const skillShow = await command('skills show ui-sdk');
+    check(
+      'skills show returns the SKILL.md content',
+      skillShow.ok && String(skillShow.data?.content).includes('# Build with ui-sdk'),
+      'SKILL.md content returned'
+    );
+    const skillDisabled = await command('skills disable ui-sdk');
+    check(
+      'skills disable stores enabled=false',
+      skillDisabled.ok && skillDisabled.data?.enabled === false,
+      skillDisabled.output
+    );
+    const skillRelist = await command('skills list');
+    check(
+      'skills list reflects the disabled state',
+      skillRelist.ok && skillRelist.data?.some((item) => item.name === 'ui-sdk' && item.enabled === false),
+      skillRelist.output.split('\n')[1] || ''
+    );
+    const skillEnabled = await command('skills enable ui-sdk');
+    check(
+      'skills enable turns the skill back on',
+      skillEnabled.ok && skillEnabled.data?.enabled === true,
+      skillEnabled.output
+    );
+    const skillInstall = await command('skills install .agents/skills/ui-sdk --name=verify-skill');
+    check(
+      'skills install copies a source bundle into the data dir under a new name',
+      skillInstall.ok &&
+        skillInstall.data?.name === 'verify-skill' &&
+        skillInstall.data?.source === 'data' &&
+        skillInstall.data?.installed === true,
+      skillInstall.output
+    );
+    const skillsAfterInstall = await command('skills list');
+    check(
+      'skills list shows both discovered and installed skills',
+      skillsAfterInstall.ok &&
+        skillsAfterInstall.data?.some((item) => item.name === 'verify-skill' && item.source === 'data') &&
+        skillsAfterInstall.data?.some((item) => item.name === 'ui-sdk'),
+      `count=${skillsAfterInstall.data?.length}`
+    );
+    const skillRemove = await command('skills remove verify-skill');
+    check(
+      'skills remove deletes the installed skill',
+      skillRemove.ok && skillRemove.data?.removed === true,
+      skillRemove.output
+    );
+
+    // Plugins manager: manifests add command aliases to the shared language.
+    const pluginList = await command('plugin list');
+    check(
+      'plugin list starts empty in a fresh data dir',
+      pluginList.ok && Array.isArray(pluginList.data) && pluginList.data.length === 0,
+      pluginList.output
+    );
+    const pluginInstall = await command(
+      'plugin install verifyplug {"description":"verify plugin","commands":{"verifycalc":"run math.evaluate expression=7*7","verifyargs":"run math.evaluate expression={args}"}}'
+    );
+    check(
+      'plugin install stores a manifest with command aliases',
+      pluginInstall.ok &&
+        pluginInstall.data?.name === 'verifyplug' &&
+        pluginInstall.data?.version === '0.1.0' &&
+        pluginInstall.data?.commands?.verifycalc === 'run math.evaluate expression=7*7',
+      pluginInstall.output
+    );
+    const pluginRun = await command('verifycalc');
+    check(
+      'installed plugin command alias executes via the command language',
+      pluginRun.ok && pluginRun.output === '49',
+      pluginRun.output
+    );
+    const pluginArgs = await command('verifyargs 8*8');
+    check(
+      'plugin command template expands {args}',
+      pluginArgs.ok && pluginArgs.output === '64',
+      pluginArgs.output
+    );
+    const pluginDisabled = await command('plugin disable verifyplug');
+    check(
+      'plugin disable stops alias resolution',
+      pluginDisabled.ok && pluginDisabled.data?.enabled === false,
+      pluginDisabled.output
+    );
+    const pluginBlocked = await command('verifycalc');
+    check(
+      'disabled plugin alias is no longer a command',
+      !pluginBlocked.ok && /unknown command/.test(pluginBlocked.output),
+      pluginBlocked.output
+    );
+    const pluginEnabled = await command('plugin enable verifyplug');
+    check(
+      'plugin enable restores alias resolution',
+      pluginEnabled.ok && (await command('verifycalc')).output === '49',
+      pluginEnabled.output
+    );
+    const pluginBad = await command(
+      'plugin install badplug {"commands":{"px":"plugin list"}}'
+    );
+    check(
+      'plugin manifest cannot map a command to the plugin manager',
+      !pluginBad.ok && /must not invoke the 'plugin' command/.test(pluginBad.output),
+      pluginBad.output
+    );
+    const pluginRemove = await command('plugin remove verifyplug');
+    const pluginAfterRemove = await command('verifycalc');
+    check(
+      'plugin remove deletes the manifest and alias',
+      pluginRemove.ok && pluginRemove.data?.removed === true && !pluginAfterRemove.ok,
+      pluginRemove.output
+    );
+
     console.log(`\nALL ${steps.length} CHECKS PASSED`);
   } catch (err) {
     console.error('\nVERIFY FAILED:', err.message);

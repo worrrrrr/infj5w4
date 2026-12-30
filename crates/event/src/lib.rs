@@ -52,6 +52,8 @@ pub enum EventKind {
     TeamFailed,
     WorktreeCreated,
     WorktreeRemoved,
+    SkillUpdated,
+    PluginUpdated,
 }
 
 impl EventKind {
@@ -93,6 +95,8 @@ impl EventKind {
             EventKind::TeamFailed => "team_failed",
             EventKind::WorktreeCreated => "worktree_created",
             EventKind::WorktreeRemoved => "worktree_removed",
+            EventKind::SkillUpdated => "skill_updated",
+            EventKind::PluginUpdated => "plugin_updated",
         }
     }
 }

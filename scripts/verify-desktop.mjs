@@ -641,6 +641,107 @@ async function runUiTests(desktopUrl) {
     );
     check('headless UI: Worktrees tab removes the worktree', worktreeRemoved === true);
 
+    // 2g. Plugins & skills manager: discovered skill toggle, plugin install + alias execution.
+    await clickByText('.context-panel', '[role="tab"]', 'Plugins');
+    await waitFor(`Boolean(document.querySelector('.skill-item'))`, 'Plugins tab skills list', 15000);
+    const skillListed = await waitFor(
+      `(() => {
+        const item = Array.from(document.querySelectorAll('.skill-item')).find((node) =>
+          node.innerText.includes('ui-sdk')
+        );
+        return item ? item.innerText : false;
+      })()`,
+      'ui-sdk skill discovered'
+    );
+    await evaluate(`(() => {
+      const item = Array.from(document.querySelectorAll('.skill-item')).find((node) =>
+        node.innerText.includes('ui-sdk')
+      );
+      const button = item?.querySelector('button.skill-toggle');
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`);
+    const skillToggled = await waitFor(
+      `(() => {
+        const item = Array.from(document.querySelectorAll('.skill-item')).find((node) =>
+          node.innerText.includes('ui-sdk')
+        );
+        return item && item.innerText.includes('disabled') ? true : false;
+      })()`,
+      'skill disabled'
+    );
+    await evaluate(`(() => {
+      const item = Array.from(document.querySelectorAll('.skill-item')).find((node) =>
+        node.innerText.includes('ui-sdk')
+      );
+      const button = item?.querySelector('button.skill-toggle');
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`);
+    await waitFor(
+      `(() => {
+        const item = Array.from(document.querySelectorAll('.skill-item')).find((node) =>
+          node.innerText.includes('ui-sdk')
+        );
+        return item && item.innerText.includes('enabled') ? true : false;
+      })()`,
+      'skill re-enabled'
+    );
+    check(
+      'headless UI: Plugins tab lists discovered skill ui-sdk and toggles enabled state',
+      skillToggled === true && String(skillListed).includes('ui-sdk'),
+      'workspace .agents/skills/ui-sdk enabled <-> disabled'
+    );
+    await fill('[aria-label="Plugin name"]', 'uiplugui');
+    await fill(
+      '[aria-label="Plugin manifest"]',
+      '{"description":"UI plugin","commands":{"quickmath":"run math.evaluate expression=6*7"}}'
+    );
+    await sleep(120);
+    await click('[aria-label="Install plugin"]');
+    const pluginListed = await waitFor(
+      `(() => {
+        const item = Array.from(document.querySelectorAll('.plugin-item')).find((node) =>
+          node.innerText.includes('uiplugui')
+        );
+        return item && item.innerText.includes('quickmath') ? item.innerText.slice(0, 160) : false;
+      })()`,
+      'plugin installed in UI',
+      15000
+    );
+    check(
+      'headless UI: Plugins tab installs a manifest and lists its command aliases',
+      typeof pluginListed === 'string' && pluginListed.includes('quickmath'),
+      String(pluginListed || '').split('\n')[0]
+    );
+    // Run the plugin-defined command alias from the Command tab.
+    await clickByText('.rail', '[role="tab"]', 'Command');
+    await waitFor(`Boolean(document.querySelector('[aria-label="Command"]'))`, 'Command tab');
+    await fill('[aria-label="Command"]', 'quickmath');
+    await sleep(120);
+    await evaluate(`(() => {
+      const buttons = Array.from(document.querySelectorAll('.main-scroll button'));
+      const exact = buttons.filter((button) => button.textContent.trim() === 'Run');
+      const target = exact.find((button) => button.offsetParent !== null) || exact[0];
+      if (!target) return false;
+      target.click();
+      return true;
+    })()`);
+    const aliasResult = await waitFor(
+      `(() => {
+        const text = document.querySelector('.main-scroll')?.innerText || '';
+        return text.includes('quickmath') && text.includes('42') ? true : false;
+      })()`,
+      'plugin command alias result',
+      15000
+    );
+    check(
+      'headless UI: plugin command alias runs in the Command tab (quickmath -> 42)',
+      aliasResult === true
+    );
+
     // 3. Automations tab: add a 1s recurring schedule, wait for ticker output, remove it.
     await clickByText('.context-panel', '[role="tab"]', 'Automations');
     await waitFor(`Boolean(document.querySelector('[aria-label="Automation name"]'))`, 'Automations tab');

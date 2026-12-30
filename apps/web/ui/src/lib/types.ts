@@ -184,6 +184,26 @@ export type WorktreeRecord = {
 	created_at_ms: number;
 };
 
+export type SkillInfo = {
+	name: string;
+	description: string;
+	path: string;
+	source: string;
+	enabled: boolean;
+	installed: boolean;
+};
+
+export type PluginInfo = {
+	name: string;
+	version: string;
+	description: string;
+	path: string;
+	source: string;
+	enabled: boolean;
+	installed: boolean;
+	commands: Record<string, string>;
+};
+
 export type ScheduleItem = {
 	name: string;
 	command: string;

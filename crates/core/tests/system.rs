@@ -1685,3 +1685,219 @@ fn worktrees_create_list_remove_in_a_git_repository() {
     );
     core.shutdown().unwrap();
 }
+
+#[test]
+fn skills_and_plugins_are_discovered_installed_and_plugin_commands_run() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root_fwd = workspace.path().display().to_string().replace('\\', "/");
+    std::fs::create_dir_all(workspace.path().join("skills/alpha")).unwrap();
+    std::fs::write(
+        workspace.path().join("skills/alpha/SKILL.md"),
+        "---\nname: alpha\ndescription: Alpha skill for tests\n---\n\n# Alpha\nBody text\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(workspace.path().join(".agents/skills/beta")).unwrap();
+    std::fs::write(
+        workspace.path().join(".agents/skills/beta/SKILL.md"),
+        "# Beta\nBeta fallback description\n",
+    )
+    .unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(data.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+    let root_arg = format!("--root={root_fwd}");
+
+    let list = core.execute_line(&ctx, &format!("skills list {root_arg}"));
+    assert!(list.ok, "{}", list.output);
+    assert_eq!(list.data.as_array().unwrap().len(), 2);
+    let alpha = list
+        .data
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "alpha")
+        .unwrap();
+    assert_eq!(alpha["source"], "workspace");
+    assert_eq!(alpha["description"], "Alpha skill for tests");
+    assert_eq!(alpha["enabled"], true);
+    let beta = list
+        .data
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "beta")
+        .unwrap();
+    assert_eq!(beta["source"], "agents");
+    assert_eq!(beta["description"], "Beta fallback description");
+
+    let show = core.execute_line(&ctx, &format!("skills show alpha {root_arg}"));
+    assert!(show.ok, "{}", show.output);
+    assert!(show.output.contains("# Alpha"), "{}", show.output);
+    let disabled = core.execute_line(&ctx, &format!("skills disable alpha {root_arg}"));
+    assert!(disabled.ok, "{}", disabled.output);
+    assert_eq!(disabled.data["enabled"], false);
+    let relisted = core.execute_line(&ctx, &format!("skills list {root_arg}"));
+    let alpha = relisted
+        .data
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "alpha")
+        .unwrap();
+    assert_eq!(alpha["enabled"], false);
+    let enabled = core.execute_line(&ctx, &format!("skills enable alpha {root_arg}"));
+    assert!(enabled.ok);
+    assert_eq!(enabled.data["enabled"], true);
+
+    let source = workspace
+        .path()
+        .join("skills/alpha")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    let installed = core.execute_line(&ctx, &format!("skills install {source} --name=alpha-copy"));
+    assert!(installed.ok, "{}", installed.output);
+    assert_eq!(installed.data["name"], "alpha-copy");
+    assert_eq!(installed.data["source"], "data");
+    assert_eq!(installed.data["installed"], true);
+    let duplicate = core.execute_line(&ctx, &format!("skills install {source} --name=alpha-copy"));
+    assert!(!duplicate.ok);
+    assert!(
+        duplicate.output.contains("already installed"),
+        "{}",
+        duplicate.output
+    );
+    let with_installed = core.execute_line(&ctx, &format!("skills list {root_arg}"));
+    assert_eq!(with_installed.data.as_array().unwrap().len(), 3);
+    let removed = core.execute_line(&ctx, "skills remove alpha-copy");
+    assert!(removed.ok, "{}", removed.output);
+    assert!(!core.execute_line(&ctx, "skills remove alpha-copy").ok);
+
+    // Plugins: command alias manifests.
+    let installed_plugin = core.execute_line(
+        &ctx,
+        r#"plugin install uiplug {"description":"UI helper","commands":{"uimath":"run math.evaluate expression=9*9"}}"#,
+    );
+    assert!(installed_plugin.ok, "{}", installed_plugin.output);
+    assert_eq!(installed_plugin.data["name"], "uiplug");
+    assert_eq!(installed_plugin.data["version"], "0.1.0");
+    assert_eq!(
+        installed_plugin.data["commands"]["uimath"],
+        "run math.evaluate expression=9*9"
+    );
+    let plugin_list = core.execute_line(&ctx, "plugin list");
+    assert!(plugin_list.ok, "{}", plugin_list.output);
+    assert!(
+        plugin_list.output.contains("uiplug"),
+        "{}",
+        plugin_list.output
+    );
+    let blog = core.execute_line(&ctx, "uimath");
+    assert!(blog.ok, "{}", blog.output);
+    assert_eq!(blog.output, "81");
+    assert!(
+        core.execute_line(
+            &ctx,
+            r#"plugin install uiplug {"commands":{"uimath":"run math.evaluate expression=1+1"}}"#
+        )
+        .output
+        .contains("already installed")
+    );
+    assert!(core.execute_line(&ctx, "plugin disable uiplug").ok);
+    let blocked = core.execute_line(&ctx, "uimath");
+    assert!(!blocked.ok);
+    assert!(
+        blocked.output.contains("unknown command"),
+        "{}",
+        blocked.output
+    );
+    assert!(core.execute_line(&ctx, "plugin enable uiplug").ok);
+    assert_eq!(core.execute_line(&ctx, "uimath").output, "81");
+    assert!(core.execute_line(&ctx, "plugin show uiplug").ok);
+
+    // {args} placeholder expansion.
+    let arg_plugin = core.execute_line(
+        &ctx,
+        r#"plugin install argplug {"commands":{"calcargs":"run math.evaluate expression={args}"}}"#,
+    );
+    assert!(arg_plugin.ok, "{}", arg_plugin.output);
+    let computed = core.execute_line(&ctx, "calcargs 6*6");
+    assert!(computed.ok, "{}", computed.output);
+    assert_eq!(computed.output, "36");
+
+    // Validation: bad alias and plugin-command recursion are rejected; alias
+    // self-recursion is stopped by the runtime depth guard.
+    let bad_alias = core.execute_line(
+        &ctx,
+        r#"plugin install badplug {"commands":{"Bad Alias":"run math.evaluate expression=1+1"}}"#,
+    );
+    assert!(!bad_alias.ok);
+    assert!(
+        bad_alias.output.contains("invalid command alias"),
+        "{}",
+        bad_alias.output
+    );
+    let bad_command = core.execute_line(
+        &ctx,
+        r#"plugin install badplug {"commands":{"px":"plugin list"}}"#,
+    );
+    assert!(!bad_command.ok);
+    assert!(
+        bad_command
+            .output
+            .contains("must not invoke the 'plugin' command"),
+        "{}",
+        bad_command.output
+    );
+    let loopy = core.execute_line(&ctx, r#"plugin install loopy {"commands":{"loop":"loop"}}"#);
+    assert!(loopy.ok, "{}", loopy.output);
+    let recursion = core.execute_line(&ctx, "loop");
+    assert!(!recursion.ok);
+    assert!(
+        recursion.output.contains("recursion limit exceeded"),
+        "{}",
+        recursion.output
+    );
+
+    // State survives a core restart (disabled skill + disabled plugin).
+    assert!(
+        core.execute_line(&ctx, &format!("skills disable beta {root_arg}"))
+            .ok
+    );
+    assert!(core.execute_line(&ctx, "plugin disable argplug").ok);
+    core.shutdown().unwrap();
+    drop(core);
+    let reopened = Core::bootstrap(test_config(data.path())).unwrap();
+    reopened.initialize().unwrap();
+    let skills_after = reopened.execute_line(&ctx, &format!("skills list {root_arg}"));
+    let beta = skills_after
+        .data
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "beta")
+        .unwrap();
+    assert_eq!(beta["enabled"], false);
+    let plugins_after = reopened.execute_line(&ctx, "plugin list");
+    let argplug = plugins_after
+        .data
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "argplug")
+        .unwrap();
+    assert_eq!(argplug["enabled"], false);
+    assert!(!reopened.execute_line(&ctx, "calcargs 6*6").ok);
+    let plugin_removed = reopened.execute_line(&ctx, "plugin remove uiplug");
+    assert!(plugin_removed.ok, "{}", plugin_removed.output);
+    assert!(!reopened.execute_line(&ctx, "uimath").ok);
+    let events = reopened.execute_line(&ctx, "events --limit=80");
+    assert!(events.output.contains("skill_updated"), "{}", events.output);
+    assert!(
+        events.output.contains("plugin_updated"),
+        "{}",
+        events.output
+    );
+    reopened.shutdown().unwrap();
+}
