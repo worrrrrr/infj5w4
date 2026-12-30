@@ -50,6 +50,7 @@
 	import ApprovalsPanel from '#lib/components/ApprovalsPanel.svelte';
 	import AutomationsPanel from '#lib/components/AutomationsPanel.svelte';
 	import BrowserPanel from '#lib/components/BrowserPanel.svelte';
+	import ImagesPanel from '#lib/components/ImagesPanel.svelte';
 	import ChatThread from '#lib/components/ChatThread.svelte';
 	import DocumentsPanel from '#lib/components/DocumentsPanel.svelte';
 	import CommandPalette from '#lib/components/CommandPalette.svelte';
@@ -1290,6 +1291,7 @@
 						<TabsTab value="files">Files</TabsTab>
 						<TabsTab value="docs">Docs</TabsTab>
 						<TabsTab value="browser">Browser</TabsTab>
+						<TabsTab value="images">Images</TabsTab>
 						<TabsTab value="automations">Automations</TabsTab>
 						<TabsTab value="approvals">Approvals</TabsTab>
 						<TabsTab value="subagents">Subagents</TabsTab>
@@ -1341,6 +1343,10 @@
 
 					<TabsPanel value="browser">
 						<BrowserPanel session={chatSession} />
+					</TabsPanel>
+
+					<TabsPanel value="images">
+						<ImagesPanel session={chatSession} />
 					</TabsPanel>
 
 					<TabsPanel value="automations">

@@ -202,6 +202,31 @@ function startMockProvider(port) {
         res.end(JSON.stringify({ data: [{ id: 'ui-verify-model' }] }));
         return;
       }
+      if (req.method === 'POST' && req.url === '/v1/images/generations') {
+        let body = '';
+        req.on('data', (chunk) => (body += chunk));
+        req.on('end', () => {
+          let parsed = {};
+          try {
+            parsed = JSON.parse(body);
+          } catch {
+            // ignored
+          }
+          const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              data: [
+                {
+                  b64_json: png.toString('base64'),
+                  revised_prompt: `${parsed.prompt ?? ''} (revised)`
+                }
+              ]
+            })
+          );
+        });
+        return;
+      }
       if (req.method === 'POST' && req.url === '/v1/chat/completions') {
         let body = '';
         req.on('data', (chunk) => (body += chunk));
@@ -1251,6 +1276,37 @@ async function runUiTests(desktopUrl, mcpUrl) {
       'headless UI: Browser tab runs fill + click + eval automation steps in a headless browser',
       Boolean(stepsResultUi && stepsResultUi.values.some((value) => value.includes('hello WOR'))),
       String(stepsResultUi?.values?.join(' | ') || '').slice(0, 80)
+    );
+
+    // 4c3. Images tab: generate an image through /images/generations and show the preview.
+    await clickByText('.context-panel', '[role="tab"]', 'Images');
+    await waitFor(`Boolean(document.querySelector('[aria-label="Image prompt"]'))`, 'Images tab');
+    await fill('[aria-label="Image prompt"]', 'a tiny UI robot');
+    await fill('[aria-label="Image model"]', 'ui-image-model');
+    await setSelect('[aria-label="Image size"]', '512x512');
+    await sleep(100);
+    await click('[aria-label="Generate image"]');
+    const imageResultUi = await waitFor(
+      `(() => {
+        const card = document.querySelector('.image-result');
+        if (!card) return false;
+        const img = card.querySelector('img.image-result-img');
+        const src = img?.getAttribute('src') || '';
+        const meta = card.querySelector('.image-result-meta')?.innerText || '';
+        return src.startsWith('data:image/png;base64,') &&
+          meta.includes('ui-image-model') &&
+          meta.includes('512x512') &&
+          meta.includes('image/png')
+          ? { src: src.slice(0, 32), meta }
+          : false;
+      })()`,
+      'image generation preview',
+      15000
+    );
+    check(
+      'headless UI: Images tab generates an image and previews the data URL with model/size metadata',
+      Boolean(imageResultUi && String(imageResultUi.src).startsWith('data:image/png;base64,')),
+      String(imageResultUi?.meta || '').replace(/\\s+/g, ' ').slice(0, 90)
     );
 
     // 4d. Sessions tab: import a session JSON file and load its messages.

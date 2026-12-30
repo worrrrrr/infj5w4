@@ -1255,3 +1255,224 @@ fn chat_with_images_sends_vision_content_parts() {
         bad_data.output
     );
 }
+
+#[test]
+fn image_generate_handles_b64_url_save_and_provider_errors() {
+    use base64::Engine as _;
+    let (core, _agent, _dir) = setup();
+    let ctx = CommandContext::local();
+
+    // Unconfigured provider and validation errors never hit the network.
+    let unconfigured = run_line(&core, "image generate a cat");
+    assert!(!unconfigured.ok);
+    assert!(
+        unconfigured.output.contains("not configured"),
+        "{}",
+        unconfigured.output
+    );
+    assert!(
+        run_line(&core, "image")
+            .output
+            .contains("usage: image generate")
+    );
+    assert!(
+        run_line(&core, "image generate")
+            .output
+            .contains("missing prompt")
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let png: Vec<u8> = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
+    let png_b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+    let server_png = png.clone();
+    let server_png_b64 = png_b64.clone();
+    let server = thread::spawn(move || {
+        for _ in 0..6 {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            let mut parts = request_line.split_whitespace();
+            let method = parts.next().unwrap_or("").to_string();
+            let path = parts.next().unwrap_or("").to_string();
+            let mut content_length = 0usize;
+            let mut authorization = String::new();
+            loop {
+                let mut header = String::new();
+                if reader.read_line(&mut header).unwrap() == 0 {
+                    break;
+                }
+                let trimmed = header.trim_end();
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = trimmed.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse().unwrap();
+                    } else if name.eq_ignore_ascii_case("authorization") {
+                        authorization = value.trim().to_string();
+                    }
+                }
+            }
+            let mut body = vec![0u8; content_length];
+            reader.read_exact(&mut body).unwrap();
+
+            if method == "GET" && path == "/generated.png" {
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    server_png.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+                stream.write_all(&server_png).unwrap();
+                continue;
+            }
+            assert_eq!(method, "POST");
+            assert_eq!(path, "/v1/images/generations");
+            assert!(
+                authorization.starts_with("Bearer "),
+                "missing auth: {authorization}"
+            );
+            let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(request["n"], 1);
+            assert_eq!(request["response_format"], "b64_json");
+            let prompt = request["prompt"].as_str().unwrap_or("");
+            let (status, response_body) = if prompt.starts_with("fail") {
+                (
+                    "400 Bad Request",
+                    serde_json::json!({"error": {"message": "content policy"}}).to_string(),
+                )
+            } else if prompt.starts_with("text") {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(b"hello");
+                (
+                    "200 OK",
+                    serde_json::json!({"data": [{"b64_json": b64}]}).to_string(),
+                )
+            } else if prompt.starts_with("badb64") {
+                (
+                    "200 OK",
+                    serde_json::json!({"data": [{"b64_json": "!!!"}]}).to_string(),
+                )
+            } else if prompt.starts_with("robot url") {
+                assert_eq!(request["model"], "custom-img");
+                assert_eq!(request["size"], "1024x1024");
+                (
+                    "200 OK",
+                    serde_json::json!({"data": [{"url": format!("http://{addr}/generated.png")}]})
+                        .to_string(),
+                )
+            } else {
+                assert_eq!(request["model"], "img-model");
+                assert_eq!(prompt, "a tiny robot");
+                assert_eq!(request["size"], "512x512");
+                (
+                    "200 OK",
+                    serde_json::json!({
+                        "data": [{
+                            "b64_json": server_png_b64,
+                            "revised_prompt": "a tiny friendly robot"
+                        }]
+                    })
+                    .to_string(),
+                )
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                response_body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.flush().unwrap();
+        }
+    });
+    core.set_config_value("ai.base_url", &format!("http://{addr}/v1/chat/completions"))
+        .unwrap();
+    core.set_config_value("ai.model", "img-model").unwrap();
+    core.set_config_value("ai.api_key_env", "PATH").unwrap();
+    core.set_config_value("ai.enabled", "true").unwrap();
+
+    let bad_size = run_line(&core, "image generate a tiny robot --size=huge");
+    assert!(!bad_size.ok);
+    assert!(
+        bad_size.output.contains("invalid image size"),
+        "{}",
+        bad_size.output
+    );
+
+    let out_dir = tempfile::tempdir().unwrap();
+    let out_path = out_dir.path().join("robot.png");
+    let generated = core.execute_line(
+        &ctx,
+        &format!(
+            "image generate a tiny robot --size=512x512 --output={}",
+            out_path.display().to_string().replace('\\', "/")
+        ),
+    );
+    assert!(generated.ok, "{}", generated.output);
+    assert_eq!(generated.data["mime"], "image/png");
+    assert_eq!(generated.data["bytes"], png.len());
+    assert_eq!(generated.data["model"], "img-model");
+    assert_eq!(generated.data["size"], "512x512");
+    assert_eq!(generated.data["revised_prompt"], "a tiny friendly robot");
+    assert_eq!(
+        generated.data["data_url"].as_str().unwrap(),
+        format!("data:image/png;base64,{png_b64}")
+    );
+    assert!(
+        generated.data.get("raw").is_none(),
+        "raw bytes must not serialize"
+    );
+    assert_eq!(
+        generated.data["saved_path"],
+        out_path.display().to_string().replace('\\', "/")
+    );
+    assert_eq!(std::fs::read(&out_path).unwrap(), png);
+    assert!(
+        generated.output.starts_with("saved image:"),
+        "{}",
+        generated.output
+    );
+
+    let from_url = run_line(&core, "image generate robot url --model=custom-img");
+    assert!(from_url.ok, "{}", from_url.output);
+    assert_eq!(from_url.data["bytes"], png.len());
+    assert_eq!(from_url.data["model"], "custom-img");
+    assert_eq!(from_url.data["size"], "1024x1024");
+    assert!(
+        from_url.data["data_url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+    assert!(from_url.data.get("saved_path").is_none());
+
+    let policy = run_line(&core, "image generate fail-image");
+    assert!(!policy.ok);
+    assert!(
+        policy.output.contains("HTTP 400") && policy.output.contains("content policy"),
+        "{}",
+        policy.output
+    );
+
+    let not_image = run_line(&core, "image generate textonly");
+    assert!(!not_image.ok);
+    assert!(
+        not_image
+            .output
+            .contains("not a PNG, JPEG, GIF or WebP image"),
+        "{}",
+        not_image.output
+    );
+
+    let bad_b64 = run_line(&core, "image generate badb64");
+    assert!(!bad_b64.ok);
+    assert!(
+        bad_b64.output.contains("invalid base64 image data"),
+        "{}",
+        bad_b64.output
+    );
+
+    server.join().unwrap();
+}

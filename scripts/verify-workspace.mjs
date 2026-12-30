@@ -3,7 +3,7 @@
 // a mock OpenAI-compatible provider, and asserts each feature step by step.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import net from 'node:net';
@@ -40,6 +40,11 @@ const mockProvider = createServer((req, res) => {
         '<!doctype html><html><head><title>Automation Verify</title></head><body><h1 id="head">Headless automation</h1><input id="name" /><button id="go" onclick="document.getElementById(\'out\').textContent = \'hello \' + document.getElementById(\'name\').value">Go</button><div id="out">idle</div><script>window.__loaded = true;</script></body></html>';
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(html);
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/generated.png') {
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]));
       return;
     }
     if (req.method === 'GET' && req.url === '/page') {
@@ -185,6 +190,39 @@ const mockProvider = createServer((req, res) => {
           data: [{ id: 'verify-model' }, { id: 'verify-alt-model' }, { id: 'alpha-model' }]
         })
       );
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/v1/images/generations') {
+      let parsed = {};
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        // ignored
+      }
+      const prompt = String(parsed.prompt ?? '');
+      const sendJson = (status, payload) => {
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(payload));
+      };
+      if (prompt.startsWith('fail')) {
+        sendJson(400, { error: { message: 'content policy' } });
+        return;
+      }
+      if (prompt.startsWith('url')) {
+        sendJson(200, {
+          data: [{ url: `http://${req.headers.host}/generated.png` }]
+        });
+        return;
+      }
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+      sendJson(200, {
+        data: [
+          {
+            b64_json: png.toString('base64'),
+            revised_prompt: `${parsed.prompt} (revised)`
+          }
+        ]
+      });
       return;
     }
     if (req.url !== '/v1/chat/completions') {
@@ -828,6 +866,55 @@ async function main() {
       'chat --image rejects malformed data URLs',
       !visionBadData.ok && /invalid image data URL/.test(visionBadData.output),
       visionBadData.output
+    );
+
+    // Image generation: OpenAI-compatible /images/generations (b64_json + URL),
+    // saving to disk, validation, and provider errors.
+    const imageOut = join(dataDir, 'generated.png').replace(/\\/g, '/');
+    const imageGen = await command(
+      `image generate a tiny verify robot --size=512x512 --output=${imageOut}`
+    );
+    check(
+      'image generate calls /images/generations and saves decoded PNG bytes',
+      imageGen.ok &&
+        imageGen.data?.mime === 'image/png' &&
+        imageGen.data?.bytes === 12 &&
+        imageGen.data?.model === 'verify-model' &&
+        imageGen.data?.size === '512x512' &&
+        imageGen.data?.revised_prompt === 'a tiny verify robot (revised)' &&
+        String(imageGen.data?.data_url).startsWith('data:image/png;base64,') &&
+        imageGen.data?.saved_path === imageOut &&
+        imageGen.output.startsWith('saved image:') &&
+        existsSync(imageOut) &&
+        readFileSync(imageOut).length === 12 &&
+        imageGen.data?.raw === undefined,
+      imageGen.output
+    );
+    const imageUrl = await command('image generate url robot --model=verify-img-model');
+    check(
+      'image generate downloads a URL response and honors --model/--size defaults',
+      imageUrl.ok &&
+        imageUrl.data?.bytes === 12 &&
+        imageUrl.data?.model === 'verify-img-model' &&
+        imageUrl.data?.size === '1024x1024' &&
+        String(imageUrl.data?.data_url).startsWith('data:image/png;base64,'),
+      imageUrl.output
+    );
+    const imagePolicy = await command('image generate fail robot');
+    check(
+      'image generate surfaces provider HTTP errors',
+      !imagePolicy.ok && /HTTP 400/.test(imagePolicy.output) && /content policy/.test(imagePolicy.output),
+      imagePolicy.output.slice(0, 120)
+    );
+    const imageBadSize = await command('image generate robot --size=huge');
+    const imageUsage = await command('image');
+    check(
+      'image generate validates size and command usage before calling the provider',
+      !imageBadSize.ok &&
+        /invalid image size/.test(imageBadSize.output) &&
+        !imageUsage.ok &&
+        /usage: image generate/.test(imageUsage.output),
+      `${imageBadSize.output.slice(0, 60)} | ${imageUsage.output.slice(0, 60)}`
     );
 
     const models = await command('models');

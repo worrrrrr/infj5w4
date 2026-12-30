@@ -204,6 +204,211 @@ pub fn list_models(config: &AiConfig) -> Result<Vec<String>, String> {
     Ok(models)
 }
 
+/// Derived image generation result with raw bytes (kept out of serialization).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GeneratedImage {
+    pub model: String,
+    pub prompt: String,
+    pub size: String,
+    pub mime: String,
+    pub bytes: usize,
+    pub data_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revised_prompt: Option<String>,
+    #[serde(skip)]
+    pub raw: Vec<u8>,
+}
+
+/// Derive the image generations endpoint from the chat completions endpoint.
+///
+/// `.../v1/chat/completions` becomes `.../v1/images/generations`; an endpoint
+/// ending in `/v1` gets `/images/generations` appended. `None` when invalid.
+pub fn images_url(config: &AiConfig) -> Option<String> {
+    let base = config.base_url.as_deref()?.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return None;
+    }
+    if let Some(prefix) = base.strip_suffix("/chat/completions") {
+        return Some(format!("{prefix}/images/generations"));
+    }
+    if base.ends_with("/v1") {
+        return Some(format!("{base}/images/generations"));
+    }
+    None
+}
+
+fn image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, 0x50, 0x4e, 0x47]) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+fn decode_image_base64(raw: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine as _;
+    let trimmed = raw.trim();
+    let payload = match trimmed.find(";base64,") {
+        Some(index) if trimmed.starts_with("data:image/") => &trimmed[index + 8..],
+        _ => trimmed,
+    };
+    let compact: String = payload.chars().filter(|ch| !ch.is_whitespace()).collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(compact.as_bytes())
+        .map_err(|err| format!("provider returned invalid base64 image data: {err}"))
+}
+
+fn fetch_image_url(url: &str, timeout: Duration) -> Result<Vec<u8>, String> {
+    const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+    let lower = url.trim().to_ascii_lowercase();
+    if lower.starts_with("data:image/") {
+        let payload = url
+            .split_once(";base64,")
+            .map(|(_, data)| data)
+            .ok_or_else(|| "image data URL must be base64 encoded".to_string())?;
+        return decode_image_base64(payload);
+    }
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err(format!(
+            "image URL must start with http://, https:// or data:image/: {url}"
+        ));
+    }
+    use std::io::Read as _;
+    let agent = ureq::AgentBuilder::new().timeout(timeout).build();
+    let response = match agent.get(url).call() {
+        Ok(response) => response,
+        Err(ureq::Error::Status(code, response)) => return Err(http_error(code, response)),
+        Err(err) => return Err(format!("image download failed: {err}")),
+    };
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take((MAX_IMAGE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|err| format!("failed to read downloaded image: {err}"))?;
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(format!(
+            "downloaded image exceeds the {MAX_IMAGE_BYTES} byte limit"
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Generate an image through an OpenAI-compatible `/images/generations`
+/// provider. Accepts `b64_json` responses, image URLs and data URLs.
+pub fn generate_image(
+    config: &AiConfig,
+    prompt: &str,
+    model_override: Option<&str>,
+    size_override: Option<&str>,
+) -> Result<GeneratedImage, String> {
+    use base64::Engine as _;
+    let prompt = prompt.trim();
+    if prompt.is_empty() {
+        return Err("image prompt must not be empty".to_string());
+    }
+    if prompt.chars().count() > 4_000 {
+        return Err("image prompt is too long (maximum 4000 characters)".to_string());
+    }
+    if !chat_configured(config) {
+        return Err(
+            "AI provider is not configured: set ai.base_url, ai.model, ai.api_key_env and ai.enabled=true"
+                .to_string(),
+        );
+    }
+    let url = images_url(config).ok_or_else(|| {
+        "cannot derive image endpoint from ai.base_url: expected an OpenAI-compatible '.../chat/completions' or '.../v1' URL"
+            .to_string()
+    })?;
+    let size = size_override
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("1024x1024")
+        .to_string();
+    let size_parts: Vec<&str> = size.split('x').collect();
+    let valid_size = size_parts.len() == 2
+        && size_parts.iter().all(|part| {
+            part.parse::<u32>()
+                .is_ok_and(|value| (64..=4096).contains(&value))
+        });
+    if !valid_size {
+        return Err(format!(
+            "invalid image size '{size}': expected WIDTHxHEIGHT, e.g. 1024x1024"
+        ));
+    }
+    let model = model_override
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| config.model.clone())
+        .unwrap_or_default();
+    let api_key = resolve_api_key(config)?;
+    let timeout = Duration::from_millis(config.timeout_ms.clamp(1000, 600_000));
+    let agent = ureq::AgentBuilder::new().timeout(timeout).build();
+    let payload = json!({
+        "model": model,
+        "prompt": prompt,
+        "size": size,
+        "n": 1,
+        "response_format": "b64_json"
+    });
+    let response = agent
+        .post(&url)
+        .set("Authorization", &format!("Bearer {api_key}"))
+        .set("Content-Type", "application/json")
+        .set("Accept", "application/json")
+        .send_string(&payload.to_string());
+    let value: Value = match response {
+        Ok(response) => response
+            .into_json()
+            .map_err(|err| format!("image provider returned invalid JSON: {err}"))?,
+        Err(ureq::Error::Status(code, response)) => return Err(http_error(code, response)),
+        Err(err) => return Err(format!("image generation request failed: {err}")),
+    };
+    let first = value
+        .get("data")
+        .and_then(Value::as_array)
+        .and_then(|rows| rows.first())
+        .ok_or_else(|| format!("image provider response had no 'data' entries: {value}"))?;
+    let raw = if let Some(encoded) = first.get("b64_json").and_then(Value::as_str) {
+        decode_image_base64(encoded)?
+    } else if let Some(image_url) = first.get("url").and_then(Value::as_str) {
+        fetch_image_url(image_url, timeout)?
+    } else {
+        return Err(format!(
+            "image provider response had neither 'b64_json' nor 'url': {first}"
+        ));
+    };
+    if raw.is_empty() {
+        return Err("image provider returned no image bytes".to_string());
+    }
+    let mime = image_mime(&raw).ok_or_else(|| {
+        "image provider returned data that is not a PNG, JPEG, GIF or WebP image".to_string()
+    })?;
+    Ok(GeneratedImage {
+        model,
+        prompt: prompt.to_string(),
+        size,
+        mime: mime.to_string(),
+        bytes: raw.len(),
+        data_url: format!(
+            "data:{mime};base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&raw)
+        ),
+        revised_prompt: first
+            .get("revised_prompt")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        raw,
+    })
+}
+
 /// Send a chat completion request using the configured model.
 pub fn complete(config: &AiConfig, messages: &[(String, String)]) -> Result<String, String> {
     complete_with(config, messages, &ChatOptions::default())

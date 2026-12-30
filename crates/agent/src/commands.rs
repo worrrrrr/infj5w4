@@ -101,6 +101,64 @@ impl AgentCommands {
         }
     }
 
+    fn image(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        if !ctx.principal.can(Permission::Execute) {
+            return CommandResponse::err(format!(
+                "permission denied: 'image' requires the 'execute' permission (principal '{}' has role '{}')",
+                ctx.principal.name, ctx.principal.role
+            ));
+        }
+        let sub = command.arg(0).unwrap_or("");
+        if sub != "generate" {
+            return CommandResponse::err(
+                "usage: image generate <prompt> [--model=id] [--size=WxH] [--output=path]",
+            );
+        }
+        let prompt = command.args.get(1..).unwrap_or(&[]).join(" ");
+        if prompt.trim().is_empty() {
+            return CommandResponse::err(
+                "missing prompt. usage: image generate <prompt> [--model=id] [--size=WxH] [--output=path]",
+            );
+        }
+        let model = command.flag("model");
+        let size = command.flag("size");
+        match self.runtime.generate_image(&prompt, model, size) {
+            Ok(image) => {
+                let mut saved_path: Option<String> = None;
+                if let Some(output) = command
+                    .flag("output")
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    match std::fs::write(output, &image.raw) {
+                        Ok(()) => saved_path = Some(output.to_string()),
+                        Err(err) => {
+                            return CommandResponse::err(format!(
+                                "error: cannot write image to '{output}': {err}"
+                            ));
+                        }
+                    }
+                }
+                let text = match &saved_path {
+                    Some(path) => format!(
+                        "saved image: {path} ({}, {} bytes, model={}, size={})",
+                        image.mime, image.bytes, image.model, image.size
+                    ),
+                    None => format!(
+                        "generated image: {} ({} bytes, model={}, size={})",
+                        image.mime, image.bytes, image.model, image.size
+                    ),
+                };
+                let mut data = to_value(&image);
+                if let Some(path) = &saved_path {
+                    data["saved_path"] = Value::String(path.clone());
+                }
+                CommandResponse::ok_data(text, data)
+            }
+            Err(err) => CommandResponse::err(format!("error: {err}")),
+        }
+    }
+
     fn subagent(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
         let sub = command.arg(0).unwrap_or("list");
         match sub {
@@ -547,6 +605,11 @@ impl CommandExtension for AgentCommands {
                 "List models available from the configured AI provider",
             ),
             CommandSpec::new(
+                "image",
+                "image generate <prompt> [--model=id] [--size=WxH] [--output=path]",
+                "Generate an image with the configured OpenAI-compatible images endpoint and optionally save it",
+            ),
+            CommandSpec::new(
                 "subagent",
                 "subagent <spawn|list|show> ...",
                 "Run a goal in an isolated child session (subagent) and inspect results",
@@ -567,6 +630,7 @@ impl CommandExtension for AgentCommands {
             "reject" => Some(self.reject(ctx, command)),
             "chat" => Some(self.chat(ctx, command)),
             "models" => Some(self.models(ctx, command)),
+            "image" => Some(self.image(ctx, command)),
             "subagent" => Some(self.subagent(ctx, command)),
             "team" => Some(self.team(ctx, command)),
             _ => None,

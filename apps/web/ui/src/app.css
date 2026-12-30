@@ -2675,6 +2675,20 @@ select.panel-input {
 	margin-top: 7px;
 }
 
+.image-result-img {
+	display: block;
+	width: 100%;
+	max-height: 280px;
+	object-fit: contain;
+	border-radius: 10px;
+	border: 1px solid rgba(148, 163, 184, 0.22);
+	background: #060a10;
+}
+
+.image-result-meta {
+	margin-top: 8px;
+}
+
 .automation-steps {
 	margin-top: 6px;
 	width: 100%;

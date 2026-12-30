@@ -417,6 +417,31 @@ impl AgentRuntime {
         })
     }
 
+    /// Generate an image from a prompt using the configured OpenAI-compatible
+    /// image endpoint (derived from `ai.base_url`).
+    pub fn generate_image(
+        &self,
+        prompt: &str,
+        model: Option<&str>,
+        size: Option<&str>,
+    ) -> Result<crate::llm::GeneratedImage, AgentError> {
+        let prompt = prompt.trim();
+        if prompt.is_empty() {
+            return Err(AgentError::Planning(
+                "image prompt must not be empty".to_string(),
+            ));
+        }
+        let core = self.core()?;
+        let config = core.config();
+        if !crate::llm::chat_configured(&config.ai) {
+            return Err(AgentError::Planning(
+                "AI provider is not configured: set ai.base_url, ai.model, ai.api_key_env and ai.enabled=true"
+                    .to_string(),
+            ));
+        }
+        crate::llm::generate_image(&config.ai, prompt, model, size).map_err(AgentError::Planning)
+    }
+
     /// Send a free-form message to the configured OpenAI-compatible chat
     /// model and record both sides of the exchange in session memory.
     pub fn chat(&self, message: &str, session: &str) -> Result<ChatReport, AgentError> {
