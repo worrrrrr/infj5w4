@@ -1,0 +1,15 @@
+[package]
+name = "wor-context"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Session memory and context management for WOR"
+
+[dependencies]
+wor-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

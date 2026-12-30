@@ -1,0 +1,18 @@
+[package]
+name = "wor-console"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Interactive terminal UI and scripted console frontend for WOR"
+
+[dependencies]
+wor-core.workspace = true
+wor-command.workspace = true
+wor-model.workspace = true
+serde_json.workspace = true
+crossterm.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+wor-config.workspace = true
+tempfile.workspace = true

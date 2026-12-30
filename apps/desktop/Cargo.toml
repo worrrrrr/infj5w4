@@ -1,0 +1,20 @@
+[package]
+name = "wor-desktop-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WOR native desktop application"
+
+[[bin]]
+name = "wor-desktop"
+path = "src/main.rs"
+
+[dependencies]
+wor-core.workspace = true
+wor-agent.workspace = true
+wor-config.workspace = true
+wor-desktop = { path = "../../crates/desktop" }
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

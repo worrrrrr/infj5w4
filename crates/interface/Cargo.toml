@@ -1,0 +1,16 @@
+[package]
+name = "wor-interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared execution contracts, RPC protocol and HTTP API for WOR"
+
+[dependencies]
+wor-model.workspace = true
+wor-event.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

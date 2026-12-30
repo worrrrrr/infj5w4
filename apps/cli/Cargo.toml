@@ -1,0 +1,27 @@
+[package]
+name = "wor-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WOR command line interface, interactive console and backend worker"
+
+[[bin]]
+name = "wor"
+path = "src/main.rs"
+
+[[bin]]
+name = "wor-worker"
+path = "src/bin/wor-worker.rs"
+
+[dependencies]
+wor-core.workspace = true
+wor-agent.workspace = true
+wor-command.workspace = true
+wor-console.workspace = true
+wor-interface.workspace = true
+wor-config.workspace = true
+wor-model.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

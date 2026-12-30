@@ -1,0 +1,350 @@
+//! Agent runtime: turns a goal into a plan, executes the plan's steps
+//! through the core and records the conversation in session memory.
+
+use crate::planner::{Plan, PlanStep, external_plan, rule_plan, today_utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::sync::{Arc, Weak};
+use wor_context::MessageRole;
+use wor_core::Core;
+use wor_model::{Capability, TaskRequest, TaskStatus};
+
+#[derive(Debug, thiserror::Error)]
+pub enum AgentError {
+    #[error("the core is no longer available")]
+    CoreUnavailable,
+    #[error("planning failed: {0}")]
+    Planning(String),
+    #[error("memory error: {0}")]
+    Memory(String),
+}
+
+impl From<wor_context::ContextError> for AgentError {
+    fn from(err: wor_context::ContextError) -> Self {
+        AgentError::Memory(err.to_string())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StepResult {
+    pub step: PlanStep,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<TaskStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunReport {
+    pub goal: String,
+    pub session: String,
+    pub plan: Plan,
+    pub steps: Vec<StepResult>,
+    pub summary: String,
+    pub ok: bool,
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        let mut out: String = text.chars().take(max).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn render_step_output(output: Option<&Value>) -> String {
+    match output {
+        None | Some(Value::Null) => "(no output)".to_string(),
+        Some(Value::String(text)) => truncate_chars(text, 400),
+        Some(value) => {
+            if let Some(formatted) = value.get("formatted").and_then(Value::as_str) {
+                return formatted.to_string();
+            }
+            truncate_chars(
+                &serde_json::to_string(value).unwrap_or_else(|_| value.to_string()),
+                400,
+            )
+        }
+    }
+}
+
+/// Agent runtime. Holds only a `Weak` reference to the core so the
+/// core -> extension -> runtime -> core chain never forms a strong cycle.
+pub struct AgentRuntime {
+    core: Weak<Core>,
+}
+
+impl AgentRuntime {
+    pub fn new(core: &Arc<Core>) -> Arc<Self> {
+        Arc::new(Self {
+            core: Arc::downgrade(core),
+        })
+    }
+
+    fn core(&self) -> Result<Arc<Core>, AgentError> {
+        self.core.upgrade().ok_or(AgentError::CoreUnavailable)
+    }
+
+    /// Build a plan for `goal`. Uses the external planner only when AI mode
+    /// is explicitly enabled with a configured command; otherwise (or on
+    /// failure when `ai.fallback_to_rules` is set) uses the rule planner.
+    pub fn plan(&self, goal: &str, session: Option<&str>) -> Result<Plan, AgentError> {
+        let goal = goal.trim();
+        if goal.is_empty() {
+            return Err(AgentError::Planning("goal must not be empty".to_string()));
+        }
+        let core = self.core()?;
+        let config = core.config();
+        let available: Vec<String> = core
+            .capabilities()
+            .into_iter()
+            .map(|info| info.capability.as_str().to_string())
+            .collect();
+        let today = today_utc();
+        let recent = match session {
+            Some(id) if !id.is_empty() => {
+                core.context().recent(id, config.ai.session_window.max(1))
+            }
+            _ => Vec::new(),
+        };
+
+        if config.ai.enabled {
+            if let Some(command) = config
+                .ai
+                .command
+                .as_deref()
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+            {
+                match external_plan(&config.ai, command, goal, &available, &recent) {
+                    Ok(plan) => return Ok(plan),
+                    Err(err) => {
+                        if !config.ai.fallback_to_rules {
+                            return Err(AgentError::Planning(err));
+                        }
+                        let mut plan = rule_plan(goal, &available, Some(&today));
+                        plan.fallback_reason = Some(err);
+                        return Ok(plan);
+                    }
+                }
+            }
+        }
+        Ok(rule_plan(goal, &available, Some(&today)))
+    }
+
+    /// Plan and execute `goal`, recording both sides of the exchange in the
+    /// named session. Steps run sequentially; a failing step does not stop
+    /// later steps, and the report's `ok` is true only if every step
+    /// succeeded and every clause of the goal was resolved.
+    pub fn run(&self, goal: &str, session: &str) -> Result<RunReport, AgentError> {
+        let goal = goal.trim();
+        if goal.is_empty() {
+            return Err(AgentError::Planning("goal must not be empty".to_string()));
+        }
+        let core = self.core()?;
+        core.context().append(session, MessageRole::User, goal)?;
+
+        let plan = match self.plan(goal, Some(session)) {
+            Ok(plan) => plan,
+            Err(err) => {
+                let summary = format!("I could not plan that goal: {err}");
+                let _ = core
+                    .context()
+                    .append(session, MessageRole::Assistant, summary.clone());
+                core.publish_event(
+                    wor_event::EventKind::AgentRunFailed,
+                    json!({
+                        "goal": goal,
+                        "session": session,
+                        "error": err.to_string(),
+                    }),
+                );
+                return Err(err);
+            }
+        };
+
+        if plan.steps.is_empty() {
+            let reason = if plan.unresolved.is_empty() {
+                "the plan has no executable steps".to_string()
+            } else {
+                format!(
+                    "no executable steps; unresolved: {}",
+                    plan.unresolved.join("; ")
+                )
+            };
+            core.publish_event(
+                wor_event::EventKind::AgentPlanCreated,
+                json!({
+                    "goal": goal,
+                    "session": session,
+                    "planner": plan.planner,
+                    "steps": plan.steps,
+                    "unresolved": plan.unresolved,
+                }),
+            );
+            let summary = format!("I could not execute that goal: {reason}");
+            let _ = core
+                .context()
+                .append(session, MessageRole::Assistant, summary);
+            core.publish_event(
+                wor_event::EventKind::AgentRunFailed,
+                json!({
+                    "goal": goal,
+                    "session": session,
+                    "error": reason,
+                    "unresolved": plan.unresolved,
+                }),
+            );
+            return Err(AgentError::Planning(reason));
+        }
+
+        core.publish_event(
+            wor_event::EventKind::AgentPlanCreated,
+            json!({
+                "goal": goal,
+                "session": session,
+                "planner": plan.planner,
+                "fallback_reason": plan.fallback_reason,
+                "steps": plan.steps,
+                "unresolved": plan.unresolved,
+            }),
+        );
+
+        let mut results = Vec::with_capacity(plan.steps.len());
+        for step in &plan.steps {
+            let capability = match Capability::new(&step.capability) {
+                Ok(capability) => capability,
+                Err(err) => {
+                    results.push(StepResult {
+                        step: step.clone(),
+                        task_id: None,
+                        status: None,
+                        output: None,
+                        error: Some(format!("invalid capability: {err}")),
+                        ok: false,
+                    });
+                    continue;
+                }
+            };
+            let request = TaskRequest::new(capability, step.input.clone());
+            match core.execute_task(request, Some("agent".to_string())) {
+                Ok(task) => {
+                    let ok = task.status == TaskStatus::Succeeded;
+                    let error = task
+                        .error
+                        .as_ref()
+                        .map(|err| format!("{}: {}", err.code, err.message));
+                    results.push(StepResult {
+                        step: step.clone(),
+                        task_id: Some(task.id),
+                        status: Some(task.status),
+                        output: task.output,
+                        error,
+                        ok,
+                    });
+                }
+                Err(err) => {
+                    results.push(StepResult {
+                        step: step.clone(),
+                        task_id: None,
+                        status: None,
+                        output: None,
+                        error: Some(err.to_string()),
+                        ok: false,
+                    });
+                }
+            }
+        }
+
+        let all_steps_ok = results.iter().all(|result| result.ok);
+        let ok = all_steps_ok && plan.unresolved.is_empty();
+        let mut lines = vec![format!(
+            "Plan ({} planner, {} step{}):",
+            plan.planner,
+            plan.steps.len(),
+            if plan.steps.len() == 1 { "" } else { "s" }
+        )];
+        for (index, result) in results.iter().enumerate() {
+            let outcome = if result.ok {
+                format!("succeeded: {}", render_step_output(result.output.as_ref()))
+            } else {
+                format!(
+                    "failed: {}",
+                    result
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "unknown error".to_string())
+                )
+            };
+            lines.push(format!(
+                "{}. {} — {}",
+                index + 1,
+                result.step.capability,
+                outcome
+            ));
+        }
+        if !plan.unresolved.is_empty() {
+            lines.push(format!("Unresolved: {}", plan.unresolved.join("; ")));
+        }
+        let summary = lines.join("\n");
+
+        let _ = core.context().append_with_metadata(
+            session,
+            MessageRole::Assistant,
+            summary.clone(),
+            Some(json!({
+                "agent": true,
+                "ok": ok,
+                "planner": plan.planner,
+                "fallback_reason": plan.fallback_reason,
+                "steps": results,
+            })),
+        );
+
+        if ok {
+            core.publish_event(
+                wor_event::EventKind::AgentRunCompleted,
+                json!({
+                    "goal": goal,
+                    "session": session,
+                    "planner": plan.planner,
+                    "steps": results.len(),
+                }),
+            );
+        } else {
+            let failed_steps = results.iter().filter(|r| !r.ok).count();
+            let error = if failed_steps > 0 {
+                format!("{failed_steps} of {} step(s) failed", results.len())
+            } else {
+                "some parts of the goal were unresolved".to_string()
+            };
+            core.publish_event(
+                wor_event::EventKind::AgentRunFailed,
+                json!({
+                    "goal": goal,
+                    "session": session,
+                    "planner": plan.planner,
+                    "error": error,
+                    "failed_steps": failed_steps,
+                    "unresolved": plan.unresolved,
+                }),
+            );
+        }
+
+        Ok(RunReport {
+            goal: goal.to_string(),
+            session: session.to_string(),
+            plan,
+            steps: results,
+            summary,
+            ok,
+        })
+    }
+}

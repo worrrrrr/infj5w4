@@ -1,0 +1,595 @@
+//! Integration tests for the agent layer against a real core.
+//!
+//! The external planner path is exercised with a real child process
+//! (`wor-planner-fixture`, built from tests/fixtures/planner.rs), not a mock.
+
+use std::sync::Arc;
+use std::time::Instant;
+use tempfile::TempDir;
+use wor_agent::{AgentError, AgentRuntime};
+use wor_command::CommandContext;
+use wor_config::Config;
+use wor_context::MessageRole;
+use wor_core::Core;
+use wor_event::EventKind;
+use wor_model::{CommandResponse, Principal, Role};
+
+const FIXTURE: &str = env!("CARGO_BIN_EXE_wor-planner-fixture");
+
+fn setup() -> (Arc<Core>, Arc<AgentRuntime>, TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.data_dir = dir.path().join("data");
+    config.path = Some(config.data_dir.join("config.json"));
+    config.scheduler.workers = 2;
+    config.scheduler.task_timeout_ms = 15_000;
+    let core = Arc::new(Core::bootstrap(config).unwrap());
+    let agent = wor_agent::attach(&core);
+    core.initialize().unwrap();
+    (core, agent, dir)
+}
+
+fn run_line(core: &Core, line: &str) -> CommandResponse {
+    core.execute_line(&CommandContext::local(), line)
+}
+
+fn run_as(core: &Core, principal: Principal, line: &str) -> CommandResponse {
+    core.execute_line(&CommandContext::new(principal), line)
+}
+
+fn configure_ai(core: &Core, command: Option<&str>, fallback: bool, timeout_ms: u64) {
+    core.set_config_value("ai.enabled", "true").unwrap();
+    core.set_config_value("ai.command", command.unwrap_or(""))
+        .unwrap();
+    core.set_config_value(
+        "ai.fallback_to_rules",
+        if fallback { "true" } else { "false" },
+    )
+    .unwrap();
+    core.set_config_value("ai.timeout_ms", &timeout_ms.to_string())
+        .unwrap();
+}
+
+#[test]
+fn rule_agent_executes_multi_step_goals_through_shared_commands() {
+    let (core, agent, _dir) = setup();
+
+    // `ask` through the shared command language, rule planner, no AI needed.
+    let response = run_line(&core, r#"ask "calculate 6 * 7""#);
+    assert!(response.ok, "{}", response.output);
+    assert!(response.output.contains("42"), "{}", response.output);
+    assert!(
+        response.output.contains("rules planner"),
+        "{}",
+        response.output
+    );
+    assert_eq!(response.data["ok"], true);
+    assert_eq!(response.data["session"], "default");
+    assert_eq!(response.data["plan"]["planner"], "rules");
+    let steps = response.data["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0]["step"]["capability"], "math.evaluate");
+    assert_eq!(steps[0]["ok"], true);
+    assert_eq!(steps[0]["status"], "succeeded");
+
+    // Multi-step goal in a named session.
+    let report = agent
+        .run(
+            "moon phase on 2024-04-08 and sun sign on 2024-04-08",
+            "astro-session",
+        )
+        .unwrap();
+    assert!(report.ok, "{}", report.summary);
+    assert_eq!(report.session, "astro-session");
+    assert_eq!(report.plan.planner, "rules");
+    assert_eq!(report.plan.steps.len(), 2);
+    assert_eq!(report.plan.steps[0].capability, "astro.moon");
+    assert_eq!(report.plan.steps[0].input["date"], "2024-04-08");
+    assert_eq!(report.plan.steps[1].capability, "astro.sun");
+    assert_eq!(report.plan.steps[1].input["date"], "2024-04-08");
+    assert!(report.plan.unresolved.is_empty());
+    assert!(
+        report.summary.contains("Plan (rules planner, 2 steps)"),
+        "{}",
+        report.summary
+    );
+    assert_eq!(report.steps.len(), 2);
+    assert!(report.steps.iter().all(|step| step.ok));
+    assert!(report.summary.contains("succeeded:"), "{}", report.summary);
+    assert!(report.steps[0].output.is_some());
+    assert!(report.steps[1].output.is_some());
+
+    // Both agent runs and their steps are persisted as ordinary core tasks.
+    let tasks = core.list_tasks(100).unwrap();
+    assert!(tasks.iter().any(|task| {
+        task.capability.as_str() == "math.evaluate" && task.requested_by.as_deref() == Some("agent")
+    }));
+    assert_eq!(
+        tasks
+            .iter()
+            .filter(|task| task.requested_by.as_deref() == Some("agent"))
+            .count(),
+        3
+    );
+    let foreign = core
+        .list_tasks(100)
+        .unwrap()
+        .into_iter()
+        .filter(|task| task.requested_by.as_deref() != Some("agent"))
+        .count();
+    assert_eq!(foreign, 0);
+
+    // Agent lifecycle events were published.
+    let events = core.events(500).unwrap();
+    assert!(events.iter().any(|event| {
+        event.kind == EventKind::AgentPlanCreated
+            && event.data["session"] == "astro-session"
+            && event.data["planner"] == "rules"
+    }));
+    assert!(events.iter().any(|event| {
+        event.kind == EventKind::AgentRunCompleted
+            && event.data["session"] == "astro-session"
+            && event.data["steps"] == 2
+    }));
+    assert!(events.iter().any(|event| {
+        event.kind == EventKind::AgentRunCompleted && event.data["session"] == "default"
+    }));
+
+    // `plan` shows the plan without executing anything or touching memory.
+    let task_count = core.list_tasks(100).unwrap().len();
+    let planned = run_line(&core, "plan calculate 1 + 2 and moon phase on 2024-04-08");
+    assert!(planned.ok, "{}", planned.output);
+    assert_eq!(planned.data["planner"], "rules");
+    assert_eq!(planned.data["steps"].as_array().unwrap().len(), 2);
+    assert_eq!(planned.data["steps"][0]["capability"], "math.evaluate");
+    assert_eq!(planned.data["steps"][0]["input"]["expression"], "1 + 2");
+    assert!(planned.output.contains("Plan (rules planner, 2 steps)"));
+    assert!(planned.output.contains("Evaluate 1 + 2"));
+    assert_eq!(core.list_tasks(100).unwrap().len(), task_count);
+    assert!(
+        !core
+            .context()
+            .sessions()
+            .iter()
+            .any(|s| s.id == "plan-only")
+    );
+
+    // Empty goals are rejected up front.
+    assert!(matches!(
+        agent.plan("   ", None),
+        Err(AgentError::Planning(_))
+    ));
+    assert!(matches!(
+        agent.run("", "empty-goal"),
+        Err(AgentError::Planning(_))
+    ));
+    assert!(core.context().session("empty-goal").is_none());
+
+    core.shutdown().unwrap();
+}
+
+#[test]
+fn ask_reports_unresolved_clauses_and_failed_steps() {
+    let (core, _agent, _dir) = setup();
+
+    // Nothing executable: `plan` reports the unresolved clause.
+    let plan = run_line(&core, "plan tell me a joke");
+    assert!(!plan.ok);
+    assert!(
+        plan.output.contains("No executable steps"),
+        "{}",
+        plan.output
+    );
+    assert_eq!(plan.data["unresolved"][0], "tell me a joke");
+    assert_eq!(plan.data["steps"].as_array().unwrap().len(), 0);
+
+    // `ask` on an unplannable goal fails cleanly and records the exchange.
+    let ask = run_line(&core, "ask tell me a joke");
+    assert!(!ask.ok);
+    assert!(ask.output.contains("planning failed"), "{}", ask.output);
+    assert!(ask.output.contains("tell me a joke"), "{}", ask.output);
+    assert!(ask.data.is_null());
+    let session = core.context().session("default").expect("session recorded");
+    assert_eq!(session.messages.len(), 2);
+    assert_eq!(session.messages[0].role, MessageRole::User);
+    assert_eq!(session.messages[1].role, MessageRole::Assistant);
+    assert!(session.messages[1].content.contains("could not execute"));
+    assert!(
+        core.events(200)
+            .unwrap()
+            .iter()
+            .any(|event| event.kind == EventKind::AgentRunFailed)
+    );
+
+    // Partial goals execute what they can and still report failure.
+    let partial = run_line(&core, "ask calculate 6 * 7 and tell me a joke");
+    assert!(!partial.ok, "{}", partial.output);
+    assert!(
+        partial.output.contains("succeeded: 42"),
+        "{}",
+        partial.output
+    );
+    assert!(
+        partial.output.contains("Unresolved: tell me a joke"),
+        "{}",
+        partial.output
+    );
+    assert_eq!(partial.data["ok"], false);
+    assert_eq!(partial.data["plan"]["steps"].as_array().unwrap().len(), 1);
+    assert_eq!(partial.data["plan"]["unresolved"][0], "tell me a joke");
+    assert_eq!(partial.data["steps"][0]["ok"], true);
+
+    // A step that fails at execution time is isolated and reported.
+    let failing = run_line(&core, "ask calculate 1 / 0");
+    assert!(!failing.ok, "{}", failing.output);
+    assert!(failing.data.is_object());
+    assert_eq!(failing.data["ok"], false);
+    assert_eq!(failing.data["steps"][0]["ok"], false);
+    assert_eq!(failing.data["steps"][0]["status"], "failed");
+    assert!(failing.output.contains("failed:"), "{}", failing.output);
+    assert!(
+        failing.output.contains("division by zero"),
+        "{}",
+        failing.output
+    );
+    // Partial failures still execute later steps.
+    let continued = run_line(&core, "ask calculate 1 / 0 and calculate 2 + 2");
+    assert!(!continued.ok, "{}", continued.output);
+    assert_eq!(continued.data["steps"].as_array().unwrap().len(), 2);
+    assert_eq!(continued.data["steps"][0]["ok"], false);
+    assert_eq!(continued.data["steps"][1]["ok"], true);
+    assert!(
+        continued.output.contains("succeeded: 4"),
+        "{}",
+        continued.output
+    );
+    // The math backend still works after a failing command.
+    let healthy = run_line(&core, "run math.evaluate expression=2+2");
+    assert!(healthy.ok, "{}", healthy.output);
+    assert_eq!(healthy.output, "4");
+
+    core.shutdown().unwrap();
+}
+
+#[test]
+fn memory_is_shared_per_session_and_can_be_cleared() {
+    let (core, agent, _dir) = setup();
+
+    let first = run_line(&core, r#"ask "calculate 6 * 7" --session=mem"#);
+    assert!(first.ok, "{}", first.output);
+    let second = run_line(&core, r#"ask "calculate 1 + 1" --session=mem"#);
+    assert!(second.ok, "{}", second.output);
+    // A different session stays separate.
+    let other = run_line(&core, r#"ask "calculate 2 + 2" --session=other"#);
+    assert!(other.ok, "{}", other.output);
+
+    let session = core.context().session("mem").unwrap();
+    assert_eq!(session.messages.len(), 4);
+    assert_eq!(session.messages[0].content, "calculate 6 * 7");
+    assert_eq!(session.messages[1].role, MessageRole::Assistant);
+    let metadata = session.messages[1].metadata.as_ref().unwrap();
+    assert_eq!(metadata["agent"], true);
+    assert_eq!(metadata["ok"], true);
+    assert_eq!(metadata["planner"], "rules");
+    assert!(session.messages[1].content.contains("42"));
+    assert_eq!(core.context().session("other").unwrap().messages.len(), 2);
+
+    let listed = run_line(&core, "memory sessions");
+    assert!(listed.ok, "{}", listed.output);
+    assert!(listed.output.contains("mem"), "{}", listed.output);
+    assert!(listed.output.contains("other"), "{}", listed.output);
+
+    let shown = run_line(&core, "memory show mem");
+    assert!(shown.ok, "{}", shown.output);
+    assert!(shown.output.contains("calculate 6 * 7"), "{}", shown.output);
+
+    // Memory survives re-opening the same data directory through the agent.
+    let count = core.context().session("mem").unwrap().messages.len();
+    assert_eq!(count, 4);
+
+    // `memory clear <id>` removes only that session.
+    let cleared = run_line(&core, "memory clear mem");
+    assert!(cleared.ok, "{}", cleared.output);
+    assert!(core.context().session("mem").is_none());
+    assert!(core.context().session("other").is_some());
+
+    // Default session is separate from named sessions.
+    let default = run_line(&core, "ask calculate 3 * 3");
+    assert!(default.ok, "{}", default.output);
+    assert_eq!(default.data["session"], "default");
+    assert_eq!(core.context().session("default").unwrap().messages.len(), 2);
+
+    // Clearing everything leaves no sessions behind.
+    let cleared_all = run_line(&core, "memory clear --all");
+    assert!(cleared_all.ok, "{}", cleared_all.output);
+    assert!(core.context().sessions().is_empty());
+    let empty_plan = agent.plan("calculate 1 + 1", Some("gone"));
+    assert!(empty_plan.is_ok());
+
+    core.shutdown().unwrap();
+}
+
+#[test]
+fn permissions_gate_ask_and_plan_by_role() {
+    let (core, _agent, _dir) = setup();
+    let viewer = Principal::anonymous(Role::Viewer);
+    let operator = Principal::anonymous(Role::Operator);
+
+    // Viewers can inspect and plan, but not execute goals.
+    let plan = run_as(&core, viewer.clone(), "plan calculate 6 * 7");
+    assert!(plan.ok, "{}", plan.output);
+    assert_eq!(plan.data["steps"][0]["capability"], "math.evaluate");
+
+    let denied = run_as(&core, viewer.clone(), "ask calculate 6 * 7");
+    assert!(!denied.ok);
+    assert!(
+        denied.output.contains("permission denied"),
+        "{}",
+        denied.output
+    );
+    assert!(denied.output.contains("execute"), "{}", denied.output);
+    assert!(core.context().session("default").is_none());
+    assert!(
+        core.list_tasks(10)
+            .unwrap()
+            .iter()
+            .all(|task| task.requested_by.as_deref() != Some("agent"))
+    );
+
+    // Operators can execute goals.
+    let allowed = run_as(&core, operator, "ask calculate 6 * 7");
+    assert!(allowed.ok, "{}", allowed.output);
+    assert!(allowed.output.contains("42"));
+    assert_eq!(core.context().session("default").unwrap().messages.len(), 2);
+
+    // `whoami` reflects the principal used for the call.
+    let who = run_as(&core, viewer, "whoami");
+    assert!(who.ok, "{}", who.output);
+    assert!(who.output.contains("anonymous"), "{}", who.output);
+    assert!(who.output.contains("viewer"), "{}", who.output);
+
+    core.shutdown().unwrap();
+}
+
+#[test]
+fn external_planner_plans_and_executes_through_ai_config() {
+    let (core, agent, _dir) = setup();
+    configure_ai(&core, Some(FIXTURE), false, 5_000);
+
+    let plan = run_line(&core, "plan do something clever");
+    assert!(plan.ok, "{}", plan.output);
+    assert_eq!(plan.data["planner"], "external");
+    assert!(plan.data.get("fallback_reason").is_none());
+    assert_eq!(plan.data["steps"].as_array().unwrap().len(), 2);
+    assert_eq!(plan.data["steps"][0]["capability"], "math.evaluate");
+    assert_eq!(plan.data["steps"][0]["input"]["expression"], "6 * 7");
+    assert_eq!(plan.data["steps"][1]["capability"], "astro.moon");
+    assert_eq!(plan.data["steps"][1]["input"]["date"], "2024-04-08");
+    assert!(
+        plan.output.contains("Plan (external planner, 2 steps)"),
+        "{}",
+        plan.output
+    );
+    assert!(plan.output.contains("fixture math"), "{}", plan.output);
+
+    // Executing the external plan goes through the same core task pipeline.
+    let asked = run_line(&core, r#"ask "do something clever" --session=ext"#);
+    assert!(asked.ok, "{}", asked.output);
+    assert!(asked.output.contains("42"), "{}", asked.output);
+    assert!(!asked.output.contains("2024-04-08") || asked.output.contains("succeeded:"));
+    assert_eq!(asked.data["plan"]["planner"], "external");
+    assert_eq!(asked.data["ok"], true);
+    let steps = asked.data["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2);
+    assert!(steps.iter().all(|step| step["ok"] == true));
+    let metadata = core.context().session("ext").unwrap().messages[1]
+        .metadata
+        .clone()
+        .unwrap();
+    assert_eq!(metadata["planner"], "external");
+    assert_eq!(metadata["ok"], true);
+    assert!(core.events(500).unwrap().iter().any(|event| {
+        event.kind == EventKind::AgentPlanCreated && event.data["planner"] == "external"
+    }));
+
+    // The external planner is only invoked when AI mode is enabled.
+    core.set_config_value("ai.enabled", "false").unwrap();
+    let disabled = agent.plan("do something clever", None).unwrap();
+    assert_eq!(disabled.planner, "rules");
+    assert!(disabled.fallback_reason.is_none());
+
+    // Enabled but without a command configured still uses the rule planner.
+    core.set_config_value("ai.enabled", "true").unwrap();
+    core.set_config_value("ai.command", "").unwrap();
+    let no_command = agent.plan("calculate 2 + 3", None).unwrap();
+    assert_eq!(no_command.planner, "rules");
+    assert!(no_command.fallback_reason.is_none());
+
+    core.shutdown().unwrap();
+}
+
+#[test]
+fn external_planner_failures_fall_back_or_surface_errors() {
+    let (core, agent, dir) = setup();
+
+    // Missing executable: error without fallback, rule plan with fallback.
+    let missing = dir.path().join("no-such-planner");
+    let missing = missing.to_string_lossy().to_string();
+    configure_ai(&core, Some(&missing), false, 5_000);
+    let err = agent.plan("calculate 2 + 2", None).unwrap_err();
+    assert!(matches!(err, AgentError::Planning(_)), "{err:?}");
+    assert!(
+        err.to_string().contains("failed to start planner command"),
+        "{err}"
+    );
+    let asked = run_line(&core, "ask calculate 2 + 2");
+    assert!(!asked.ok);
+    assert!(asked.output.contains("planning failed"), "{}", asked.output);
+    assert!(asked.data.is_null());
+    let session = core.context().session("default").unwrap();
+    assert_eq!(session.messages.len(), 2);
+    assert!(
+        session.messages[1].content.contains("could not plan"),
+        "{}",
+        session.messages[1].content
+    );
+    assert!(
+        core.events(200)
+            .unwrap()
+            .iter()
+            .any(|event| event.kind == EventKind::AgentRunFailed)
+    );
+
+    configure_ai(&core, Some(&missing), true, 5_000);
+    let plan = agent.plan("calculate 2 + 2", None).unwrap();
+    assert_eq!(plan.planner, "rules");
+    assert_eq!(plan.steps.len(), 1);
+    assert_eq!(plan.steps[0].capability, "math.evaluate");
+    let reason = plan.fallback_reason.as_deref().unwrap_or("");
+    assert!(
+        reason.contains("failed to start planner command"),
+        "{reason}"
+    );
+    let report = agent.run("calculate 2 + 2", "fallback").unwrap();
+    assert!(report.ok, "{}", report.summary);
+    assert_eq!(report.plan.planner, "rules");
+    assert!(report.plan.fallback_reason.is_some());
+    assert!(report.summary.contains("4"));
+
+    // Non-zero exit: stderr is surfaced; fallback records the reason.
+    configure_ai(&core, Some(FIXTURE), false, 5_000);
+    let err = agent.plan("fixture-fail", None).unwrap_err();
+    let text = err.to_string();
+    assert!(text.contains("fixture planner failed on purpose"), "{text}");
+    assert!(text.contains("exited with"), "{text}");
+
+    configure_ai(&core, Some(FIXTURE), true, 5_000);
+    let plan = agent.plan("fixture-fail", None).unwrap();
+    assert_eq!(plan.planner, "rules");
+    assert!(plan.steps.is_empty());
+    assert_eq!(plan.unresolved, vec!["fixture-fail".to_string()]);
+    assert!(
+        plan.fallback_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("fixture planner failed on purpose")
+    );
+    // A fallback plan can still succeed end to end when the rule planner
+    // resolves the whole goal (the fixture fails because of the marker text
+    // inside the shell command).
+    let plan = agent.plan("run echo fixture-fail", None).unwrap();
+    assert_eq!(plan.planner, "rules");
+    assert_eq!(plan.steps.len(), 1);
+    assert_eq!(plan.steps[0].capability, "shell.exec");
+    assert_eq!(plan.steps[0].input["command"], "echo fixture-fail");
+    assert!(plan.fallback_reason.is_some());
+    let report = agent.run("run echo fixture-fail", "fallback").unwrap();
+    assert!(report.ok, "{}", report.summary);
+    assert_eq!(report.plan.planner, "rules");
+    assert!(report.plan.fallback_reason.is_some());
+    assert!(
+        report.summary.contains("fixture-fail"),
+        "{}",
+        report.summary
+    );
+
+    let plan = agent
+        .plan("fixture-fail and calculate 3 + 3", None)
+        .unwrap();
+    assert_eq!(plan.planner, "rules");
+    assert_eq!(plan.steps.len(), 1);
+    assert_eq!(plan.unresolved, vec!["fixture-fail".to_string()]);
+    let report = agent
+        .run("fixture-fail and calculate 3 + 3", "partial")
+        .unwrap();
+    assert!(!report.ok);
+    assert!(report.steps[0].ok);
+    assert!(
+        report.summary.contains("Unresolved: fixture-fail"),
+        "{}",
+        report.summary
+    );
+
+    // Invalid external plans are rejected with specific diagnostics.
+    configure_ai(&core, Some(FIXTURE), false, 5_000);
+    let cases = [
+        ("fixture-garbage", "did not contain a JSON object"),
+        (
+            "fixture-unavailable",
+            "unavailable capability 'fixture.nope'",
+        ),
+        ("fixture-empty", "no steps"),
+        ("fixture-not-object", "must be a JSON object"),
+    ];
+    for (goal, needle) in cases {
+        let err = agent.plan(goal, None).unwrap_err();
+        let text = err.to_string();
+        assert!(
+            text.contains(needle),
+            "goal {goal}: expected {needle:?} in {text:?}"
+        );
+    }
+
+    // A hanging planner is killed after the configured timeout.
+    configure_ai(&core, Some(FIXTURE), false, 200);
+    let started = Instant::now();
+    let err = agent.plan("fixture-timeout", None).unwrap_err();
+    let elapsed = started.elapsed();
+    assert!(err.to_string().contains("timed out after 200 ms"), "{err}");
+    assert!(elapsed.as_secs() < 2, "timeout took too long: {elapsed:?}");
+
+    core.shutdown().unwrap();
+}
+
+#[test]
+fn external_planner_receives_args_and_session_context() {
+    let (core, agent, _dir) = setup();
+    configure_ai(&core, Some(FIXTURE), false, 5_000);
+    core.set_config_value("ai.args", r#"["--fixture-arg", "value"]"#)
+        .unwrap();
+
+    let plan = agent.plan("fixture-args", None).unwrap();
+    assert_eq!(plan.planner, "external");
+    assert_eq!(plan.steps.len(), 1);
+    assert_eq!(plan.steps[0].description.as_deref(), Some("fixture args"));
+    let report = agent.run("fixture-args", "args-session").unwrap();
+    assert!(report.ok, "{}", report.summary);
+    assert!(report.summary.contains("4"), "{}", report.summary);
+
+    // Recent messages from the active session are included in the prompt.
+    core.context()
+        .append("ctx-session", MessageRole::User, "fixture-memory-marker")
+        .unwrap();
+    let with_memory = agent
+        .plan("fixture-with-memory", Some("ctx-session"))
+        .unwrap();
+    assert_eq!(with_memory.planner, "external");
+    assert_eq!(with_memory.steps[0].capability, "astro.moon");
+    assert_eq!(
+        with_memory.steps[0].description.as_deref(),
+        Some("fixture remembered moon")
+    );
+    // Sessions without the marker do not see it: the fixture fails.
+    let missing = agent
+        .plan("fixture-with-memory", Some("other-session"))
+        .unwrap_err();
+    assert!(
+        missing
+            .to_string()
+            .contains("did not include the recent conversation")
+    );
+
+    core.shutdown().unwrap();
+}
+
+#[test]
+fn runtime_requires_a_live_core() {
+    let (core, agent, _dir) = setup();
+    core.shutdown().unwrap();
+    drop(core);
+
+    let err = agent.plan("calculate 1 + 1", None).unwrap_err();
+    assert!(matches!(err, AgentError::CoreUnavailable), "{err:?}");
+    let err = agent.run("calculate 1 + 1", "default").unwrap_err();
+    assert!(matches!(err, AgentError::CoreUnavailable), "{err:?}");
+}

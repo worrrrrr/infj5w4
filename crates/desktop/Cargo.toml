@@ -1,0 +1,19 @@
+[package]
+name = "wor-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native desktop interface for WOR built with eframe/egui"
+
+[dependencies]
+wor-core.workspace = true
+wor-model.workspace = true
+wor-command.workspace = true
+wor-agent.workspace = true
+wor-event.workspace = true
+eframe.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+wor-config.workspace = true
+tempfile.workspace = true

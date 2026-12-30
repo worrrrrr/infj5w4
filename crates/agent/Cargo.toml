@@ -1,0 +1,28 @@
+[package]
+name = "wor-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Goal planning and execution layer for WOR (rule-based by default, optional external planner)"
+
+[dependencies]
+wor-core.workspace = true
+wor-model.workspace = true
+wor-command.workspace = true
+wor-context.workspace = true
+wor-config.workspace = true
+wor-event.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# Test-only external planner executable used by tests/agent.rs to exercise the
+# real process protocol without depending on an LLM or a shell.
+[[bin]]
+name = "wor-planner-fixture"
+path = "tests/fixtures/planner.rs"
+test = false
+doctest = false

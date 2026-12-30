@@ -1,0 +1,33 @@
+[package]
+name = "wor-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Central orchestration core for WOR: registry, scheduler, commands and API"
+
+[dependencies]
+wor-model.workspace = true
+wor-event.workspace = true
+wor-config.workspace = true
+wor-storage.workspace = true
+wor-security.workspace = true
+wor-context.workspace = true
+wor-interface.workspace = true
+wor-command.workspace = true
+wor-calc.workspace = true
+wor-astro.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# Test-only RPC worker executable used by tests/http_api.rs to exercise the
+# real process backend protocol over stdio.
+[[bin]]
+name = "wor-rpc-worker-fixture"
+path = "tests/fixtures/worker.rs"
+test = false
+doctest = false

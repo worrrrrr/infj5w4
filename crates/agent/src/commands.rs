@@ -1,0 +1,144 @@
+//! `ask` and `plan` commands registered into the core as a command extension.
+
+use crate::planner::Plan;
+use crate::runtime::AgentRuntime;
+use serde::Serialize;
+use serde_json::Value;
+use std::sync::Arc;
+use wor_command::{Command, CommandContext, CommandExtension, CommandResponse, CommandSpec};
+use wor_model::Permission;
+
+pub const DEFAULT_SESSION: &str = "default";
+
+/// Command extension exposing the agent through the shared command language.
+pub struct AgentCommands {
+    runtime: Arc<AgentRuntime>,
+}
+
+impl AgentCommands {
+    pub fn new(runtime: Arc<AgentRuntime>) -> Self {
+        Self { runtime }
+    }
+
+    pub fn runtime(&self) -> &Arc<AgentRuntime> {
+        &self.runtime
+    }
+
+    fn ask(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        if !ctx.principal.can(Permission::Execute) {
+            return CommandResponse::err(format!(
+                "permission denied: 'ask' requires the 'execute' permission (principal '{}' has role '{}')",
+                ctx.principal.name, ctx.principal.role
+            ));
+        }
+        let goal = command.args.join(" ");
+        if goal.trim().is_empty() {
+            return CommandResponse::err("missing goal. usage: ask <goal> [--session=name]");
+        }
+        let session = command
+            .flag("session")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_SESSION);
+        match self.runtime.run(&goal, session) {
+            Ok(report) => {
+                let data = to_value(&report);
+                if report.ok {
+                    CommandResponse::ok_data(report.summary.clone(), data)
+                } else {
+                    CommandResponse::err_data(report.summary.clone(), data)
+                }
+            }
+            Err(err) => CommandResponse::err(format!("error: {err}")),
+        }
+    }
+
+    fn plan(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        if !ctx.principal.can(Permission::Read) {
+            return CommandResponse::err(format!(
+                "permission denied: 'plan' requires the 'read' permission (principal '{}' has role '{}')",
+                ctx.principal.name, ctx.principal.role
+            ));
+        }
+        let goal = command.args.join(" ");
+        if goal.trim().is_empty() {
+            return CommandResponse::err("missing goal. usage: plan <goal>");
+        }
+        match self.runtime.plan(&goal, command.flag("session")) {
+            Ok(plan) => {
+                let data = to_value(&plan);
+                let text = render_plan(&plan);
+                if plan.steps.is_empty() {
+                    CommandResponse::err_data(text, data)
+                } else {
+                    CommandResponse::ok_data(text, data)
+                }
+            }
+            Err(err) => CommandResponse::err(format!("error: {err}")),
+        }
+    }
+}
+
+fn to_value<T: Serialize>(value: &T) -> Value {
+    serde_json::to_value(value).unwrap_or(Value::Null)
+}
+
+fn render_plan(plan: &Plan) -> String {
+    let mut lines = vec![format!(
+        "Plan ({} planner, {} step{}):",
+        plan.planner,
+        plan.steps.len(),
+        if plan.steps.len() == 1 { "" } else { "s" }
+    )];
+    for (index, step) in plan.steps.iter().enumerate() {
+        let description = step
+            .description
+            .as_deref()
+            .map(|d| format!(" — {d}"))
+            .unwrap_or_default();
+        lines.push(format!(
+            "{}. {} {}{}",
+            index + 1,
+            step.capability,
+            step.input,
+            description
+        ));
+    }
+    if !plan.unresolved.is_empty() {
+        lines.push(format!("Unresolved: {}", plan.unresolved.join("; ")));
+    }
+    if let Some(reason) = &plan.fallback_reason {
+        lines.push(format!(
+            "Note: external planner failed ({reason}); used rule planner."
+        ));
+    }
+    if plan.steps.is_empty() {
+        lines.push("No executable steps.".to_string());
+    }
+    lines.join("\n")
+}
+
+impl CommandExtension for AgentCommands {
+    fn specs(&self) -> Vec<CommandSpec> {
+        vec![
+            CommandSpec::new(
+                "ask",
+                "ask <goal> [--session=name]",
+                "Plan and execute a goal with the agent (rule-based unless an AI planner is configured)",
+            ),
+            CommandSpec::new(
+                "plan",
+                "plan <goal>",
+                "Show how the agent would plan a goal without executing it",
+            ),
+        ]
+    }
+
+    fn run(&self, ctx: &CommandContext, command: &Command) -> Option<CommandResponse> {
+        match command.name.as_str() {
+            "ask" => Some(self.ask(ctx, command)),
+            "plan" => Some(self.plan(ctx, command)),
+            _ => None,
+        }
+    }
+}

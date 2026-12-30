@@ -1,0 +1,21 @@
+[package]
+name = "wor-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "HTTP/JSON server for WOR and host for the SvelteKit web UI"
+
+[[bin]]
+name = "wor-server"
+path = "src/main.rs"
+
+[dependencies]
+wor-core.workspace = true
+wor-agent.workspace = true
+wor-interface.workspace = true
+wor-config.workspace = true
+wor-model.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

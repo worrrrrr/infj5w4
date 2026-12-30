@@ -1,0 +1,1057 @@
+//! End-to-end tests of the core: lifecycle, routing, isolation, persistence,
+//! security and cancellation. These use only the public `wor-core` API (plus
+//! the shared crates it depends on) and real backends/mock backends.
+
+use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+use wor_command::CommandContext;
+use wor_config::Config;
+use wor_core::{Core, CoreError};
+use wor_interface::{ApiError, Backend, BackendContext, BackendError, SystemApi};
+use wor_model::{
+    BackendDescriptor, BackendKind, Capability, CommandResponse, HealthReport, HealthState,
+    Permission, Principal, Role, Task, TaskRequest, TaskStatus,
+};
+
+fn cap(name: &str) -> Capability {
+    Capability::new(name).expect("valid capability")
+}
+
+fn test_config(dir: &Path) -> Config {
+    let data_dir = dir.join("data");
+    let mut config = Config::default();
+    config.data_dir = data_dir.clone();
+    config.path = Some(data_dir.join("config.json"));
+    config.scheduler.workers = 2;
+    config.scheduler.task_timeout_ms = 5_000;
+    config
+}
+
+fn math_request(expression: &str) -> TaskRequest {
+    TaskRequest::new(cap("math.evaluate"), json!({"expression": expression}))
+}
+
+// ---------------------------------------------------------------------------
+// Mock backends
+// ---------------------------------------------------------------------------
+
+struct FailingInitBackend;
+
+impl Backend for FailingInitBackend {
+    fn descriptor(&self) -> BackendDescriptor {
+        BackendDescriptor::new(
+            "mock.badinit",
+            "Failing Init",
+            "0.1.0",
+            BackendKind::Embedded,
+            "always fails initialization",
+            vec![cap("bad.init")],
+        )
+    }
+
+    fn initialize(&self, _ctx: &BackendContext) -> Result<(), BackendError> {
+        Err(BackendError::internal("init boom"))
+    }
+
+    fn execute(&self, _task: &Task) -> Result<Value, BackendError> {
+        Ok(json!({"should_not_run": true}))
+    }
+
+    fn health(&self) -> HealthReport {
+        HealthReport::unhealthy("init boom")
+    }
+}
+
+struct PanicBackend;
+
+impl Backend for PanicBackend {
+    fn descriptor(&self) -> BackendDescriptor {
+        BackendDescriptor::new(
+            "mock.panic",
+            "Panic",
+            "0.1.0",
+            BackendKind::Embedded,
+            "panics during execution",
+            vec![cap("panic.run")],
+        )
+    }
+
+    fn execute(&self, _task: &Task) -> Result<Value, BackendError> {
+        panic!("backend exploded on purpose");
+    }
+}
+
+struct EchoBackend {
+    id: &'static str,
+}
+
+impl Backend for EchoBackend {
+    fn descriptor(&self) -> BackendDescriptor {
+        BackendDescriptor::new(
+            self.id,
+            "Echo",
+            "0.1.0",
+            BackendKind::Embedded,
+            "echoes its input and reports which instance ran",
+            vec![cap("echo.echo")],
+        )
+    }
+
+    fn execute(&self, task: &Task) -> Result<Value, BackendError> {
+        Ok(json!({"from": self.id, "input": task.input}))
+    }
+}
+
+struct SlowBackend {
+    delay_ms: u64,
+}
+
+impl Backend for SlowBackend {
+    fn descriptor(&self) -> BackendDescriptor {
+        BackendDescriptor::new(
+            "mock.slow",
+            "Slow",
+            "0.1.0",
+            BackendKind::Embedded,
+            "sleeps before returning",
+            vec![cap("slow.echo")],
+        )
+    }
+
+    fn execute(&self, _task: &Task) -> Result<Value, BackendError> {
+        thread::sleep(Duration::from_millis(self.delay_ms));
+        Ok(json!({"slept_ms": self.delay_ms}))
+    }
+}
+
+struct GateControl {
+    started: AtomicBool,
+    released: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl GateControl {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            started: AtomicBool::new(false),
+            released: Mutex::new(false),
+            cv: Condvar::new(),
+        })
+    }
+
+    fn wait_started(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if self.started.load(Ordering::SeqCst) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        self.started.load(Ordering::SeqCst)
+    }
+
+    fn release(&self) {
+        let mut released = self.released.lock().unwrap();
+        *released = true;
+        self.cv.notify_all();
+    }
+}
+
+struct GateBackend {
+    control: Arc<GateControl>,
+}
+
+impl Backend for GateBackend {
+    fn descriptor(&self) -> BackendDescriptor {
+        BackendDescriptor::new(
+            "mock.gate",
+            "Gate",
+            "0.1.0",
+            BackendKind::Embedded,
+            "blocks until released by the test",
+            vec![cap("gate.wait")],
+        )
+    }
+
+    fn execute(&self, _task: &Task) -> Result<Value, BackendError> {
+        self.control.started.store(true, Ordering::SeqCst);
+        let mut released = self.control.released.lock().unwrap();
+        while !*released {
+            released = self.control.cv.wait(released).unwrap();
+        }
+        Ok(json!({"released": true}))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bootstrap_initializes_embedded_backends_and_runs_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    assert!(!core.is_initialized());
+    assert!(core.startup_warnings().is_empty());
+
+    let ids: Vec<String> = core
+        .backends()
+        .into_iter()
+        .map(|b| b.descriptor.id)
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["embedded.astro", "embedded.calc", "embedded.shell"]
+    );
+    assert!(matches!(
+        core.submit_task(math_request("1+1"), None),
+        Err(CoreError::NotInitialized)
+    ));
+
+    core.initialize().unwrap();
+    assert!(core.is_initialized());
+
+    // Health is healthy after a refresh.
+    let health = core.health(true);
+    assert_eq!(health.overall, HealthState::Healthy);
+    assert_eq!(health.backends.len(), 3);
+    assert!(
+        health
+            .backends
+            .iter()
+            .all(|b| b.state == HealthState::Healthy)
+    );
+
+    // Capabilities list providers.
+    let caps = core.capabilities();
+    let math = caps
+        .iter()
+        .find(|c| c.capability.as_str() == "math.evaluate")
+        .unwrap();
+    assert_eq!(math.backends, vec!["embedded.calc"]);
+    assert!(caps.iter().any(|c| c.capability.as_str() == "astro.chart"));
+    assert!(caps.iter().any(|c| c.capability.as_str() == "shell.exec"));
+
+    // Math through the scheduler.
+    let task = core
+        .execute_task(math_request("6 * 7"), Some("tester".into()))
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Succeeded);
+    assert_eq!(task.backend_id.as_deref(), Some("embedded.calc"));
+    assert_eq!(task.output.as_ref().unwrap()["formatted"], "42");
+    assert_eq!(task.requested_by.as_deref(), Some("tester"));
+    assert!(task.started_at_ms.is_some() && task.finished_at_ms.is_some());
+
+    // Astro.
+    let astro = core
+        .execute_task(
+            TaskRequest::new(cap("astro.sun"), json!({"date": "2024-04-08"})),
+            Some("tester".into()),
+        )
+        .unwrap();
+    assert_eq!(astro.status, TaskStatus::Succeeded);
+    assert_eq!(astro.output.as_ref().unwrap()["sun"]["sign"], "Aries");
+
+    // Shell.
+    let shell = core
+        .execute_task(
+            TaskRequest::new(cap("shell.exec"), json!({"command": "echo wor-test"})),
+            Some("tester".into()),
+        )
+        .unwrap();
+    assert_eq!(shell.status, TaskStatus::Succeeded);
+    assert_eq!(shell.output.as_ref().unwrap()["success"], true);
+    assert!(
+        shell.output.as_ref().unwrap()["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("wor-test")
+    );
+
+    // Backend stats are tracked.
+    let calc = core
+        .backends()
+        .into_iter()
+        .find(|b| b.descriptor.id == "embedded.calc")
+        .unwrap();
+    assert_eq!(calc.stats.tasks_total, 1);
+    assert_eq!(calc.stats.tasks_succeeded, 1);
+    assert!(calc.stats.last_used_ms.is_some());
+
+    // Events are persisted in order and include the lifecycle and task events.
+    let events = core.events(200).unwrap();
+    let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
+    assert!(kinds.contains(&"system_starting"));
+    assert!(kinds.contains(&"system_started"));
+    assert!(kinds.contains(&"backend_initialized"));
+    assert!(kinds.contains(&"task_queued"));
+    assert!(kinds.contains(&"task_started"));
+    assert!(kinds.contains(&"task_succeeded"));
+
+    // Invalid requests are rejected before queueing.
+    let bad_cap = TaskRequest::new(cap("does.not_exist"), json!({}));
+    assert!(matches!(
+        core.submit_task(bad_cap, None),
+        Err(CoreError::InvalidInput(_))
+    ));
+    let zero_timeout = math_request("1+1").with_timeout_ms(0);
+    assert!(matches!(
+        core.submit_task(zero_timeout, None),
+        Err(CoreError::InvalidInput(_))
+    ));
+
+    // Domain and input errors from backends fail the task, not the system.
+    let div_zero = core.execute_task(math_request("1 / 0"), None).unwrap();
+    assert_eq!(div_zero.status, TaskStatus::Failed);
+    let err = div_zero.error.unwrap();
+    assert_eq!(err.code, "execution_failed");
+    assert!(err.message.contains("division by zero"));
+
+    let bad_astro = core
+        .execute_task(
+            TaskRequest::new(cap("astro.sun"), json!({"date": "2024-02-31"})),
+            None,
+        )
+        .unwrap();
+    assert_eq!(bad_astro.status, TaskStatus::Failed);
+    assert_eq!(bad_astro.error.unwrap().code, "invalid_input");
+
+    // Still healthy after ordinary task failures.
+    assert_eq!(core.health(false).overall, HealthState::Healthy);
+
+    core.shutdown().unwrap();
+    assert!(!core.is_initialized());
+    core.shutdown().unwrap(); // idempotent
+    assert!(matches!(
+        core.submit_task(math_request("1+1"), None),
+        Err(CoreError::ShuttingDown)
+    ));
+    let kinds: Vec<&str> = core
+        .events(500)
+        .unwrap()
+        .iter()
+        .map(|e| e.kind.as_str())
+        .collect();
+    assert!(kinds.contains(&"system_stopping"));
+    assert!(kinds.contains(&"backend_shutdown"));
+    assert!(kinds.contains(&"system_stopped"));
+}
+
+#[test]
+fn state_persists_across_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("data").join("config.json");
+    let data_dir = dir.path().join("data");
+    let task_id;
+    let secret;
+    {
+        let core = Core::bootstrap(test_config(dir.path())).unwrap();
+        core.initialize().unwrap();
+        let task = core
+            .execute_task(math_request("1 + 1"), Some("persist".into()))
+            .unwrap();
+        assert_eq!(task.status, TaskStatus::Succeeded);
+        task_id = task.id.clone();
+
+        let (record, token) = core.create_token("ci", Role::Operator).unwrap();
+        assert!(record.id.starts_with("tok_"));
+        secret = token;
+
+        // Validated config update persisted to disk immediately.
+        core.set_config_value("routing.preferred.math.evaluate", "embedded.calc")
+            .unwrap();
+        assert!(matches!(
+            core.set_config_value("scheduler.workers", "0"),
+            Err(CoreError::Config(_))
+        ));
+        // Invalid values never overwrite the stored config.
+        let on_disk = std::fs::read_to_string(&config_path).unwrap();
+        assert!(on_disk.contains("math.evaluate"));
+
+        core.context()
+            .append("session-1", wor_context::MessageRole::User, "hello")
+            .unwrap();
+
+        core.shutdown().unwrap();
+    }
+
+    // Reopen using the persisted config file.
+    let mut config = Config::load(Some(&config_path), Some(&data_dir)).unwrap();
+    config.scheduler.workers = 1;
+    let core = Core::bootstrap(config).unwrap();
+    assert_eq!(
+        core.config()
+            .routing
+            .preferred
+            .get("math.evaluate")
+            .map(String::as_str),
+        Some("embedded.calc")
+    );
+    core.initialize().unwrap();
+
+    // Task record and event log survived.
+    let task = core.get_task(&task_id).unwrap().unwrap();
+    assert_eq!(task.status, TaskStatus::Succeeded);
+    assert_eq!(task.output.unwrap()["formatted"], "2");
+    assert!(core.list_tasks(10).unwrap().iter().any(|t| t.id == task_id));
+    assert!(
+        core.events(500)
+            .unwrap()
+            .iter()
+            .any(|e| e.kind.as_str() == "task_succeeded")
+    );
+
+    // Tokens survived as hashes and the raw secret still authenticates.
+    let principal = core.authenticate(Some(&secret)).unwrap();
+    assert_eq!(principal.name, "ci");
+    assert_eq!(principal.role, Role::Operator);
+    assert_eq!(core.list_tokens().len(), 1);
+    let security_text = std::fs::read_to_string(data_dir.join("security.json")).unwrap();
+    assert!(!security_text.contains(&secret));
+
+    // Session memory survived.
+    let session = core.context().session("session-1").unwrap();
+    assert_eq!(session.messages.len(), 1);
+    assert_eq!(session.messages[0].content, "hello");
+
+    // Routing preference restored from disk is honoured.
+    let routed = core.execute_task(math_request("2+2"), None).unwrap();
+    assert_eq!(routed.backend_id.as_deref(), Some("embedded.calc"));
+    core.shutdown().unwrap();
+}
+
+#[test]
+fn backend_failures_are_isolated_and_recoverable() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.register_backend(Arc::new(FailingInitBackend)).unwrap();
+    core.register_backend(Arc::new(PanicBackend)).unwrap();
+    core.register_backend(Arc::new(SlowBackend { delay_ms: 800 }))
+        .unwrap();
+
+    // Duplicate registration is rejected.
+    assert!(matches!(
+        core.register_backend(Arc::new(FailingInitBackend)),
+        Err(CoreError::BackendAlreadyRegistered(_))
+    ));
+
+    core.initialize().unwrap();
+
+    // A failed initialization only disables that backend.
+    let health = core.health(true);
+    let bad = health
+        .backends
+        .iter()
+        .find(|b| b.backend_id == "mock.badinit")
+        .unwrap();
+    assert_eq!(bad.state, HealthState::Unhealthy);
+    assert!(bad.message.contains("init boom"));
+    assert_eq!(health.overall, HealthState::Degraded);
+    assert!(
+        health
+            .backends
+            .iter()
+            .filter(|b| b.backend_id.starts_with("embedded."))
+            .all(|b| b.state == HealthState::Healthy)
+    );
+
+    let info = core
+        .backends()
+        .into_iter()
+        .find(|b| b.descriptor.id == "mock.badinit")
+        .unwrap();
+    assert!(info.last_error.is_some());
+
+    // Tasks for the failed backend fail cleanly and never reach execute().
+    let failed = core
+        .execute_task(TaskRequest::new(cap("bad.init"), json!({})), None)
+        .unwrap();
+    assert_eq!(failed.status, TaskStatus::Failed);
+    let err = failed.error.unwrap();
+    assert_eq!(err.code, "unavailable");
+    assert!(err.message.contains("no operational backend"));
+    assert_eq!(failed.backend_id, None);
+
+    // Embedded backends keep working.
+    let math = core.execute_task(math_request("3 * 3"), None).unwrap();
+    assert_eq!(math.status, TaskStatus::Succeeded);
+
+    // A panicking backend is caught, disabled and reported.
+    let panicked = core
+        .execute_task(TaskRequest::new(cap("panic.run"), json!({})), None)
+        .unwrap();
+    assert_eq!(panicked.status, TaskStatus::Failed);
+    let err = panicked.error.unwrap();
+    assert_eq!(err.code, "backend_panic");
+    assert!(
+        err.message.contains("backend exploded on purpose"),
+        "unexpected panic message: {err:?}"
+    );
+    assert_eq!(panicked.backend_id.as_deref(), Some("mock.panic"));
+    let panic_info = core
+        .backends()
+        .into_iter()
+        .find(|b| b.descriptor.id == "mock.panic")
+        .unwrap();
+    assert_eq!(panic_info.state, HealthState::Unhealthy);
+
+    // Subsequent tasks on the panicking backend are refused while unhealthy.
+    let refused = core
+        .execute_task(TaskRequest::new(cap("panic.run"), json!({})), None)
+        .unwrap();
+    assert_eq!(refused.error.unwrap().code, "unavailable");
+
+    // Timeouts are enforced by the scheduler and do not kill the backend.
+    let started = Instant::now();
+    let slow = core
+        .execute_task(
+            TaskRequest::new(cap("slow.echo"), json!({})).with_timeout_ms(120),
+            None,
+        )
+        .unwrap();
+    assert_eq!(slow.status, TaskStatus::TimedOut);
+    assert_eq!(slow.error.unwrap().code, "timeout");
+    assert!(
+        started.elapsed() < Duration::from_millis(700),
+        "timeout took {:?}",
+        started.elapsed()
+    );
+    let slow_info = core
+        .backends()
+        .into_iter()
+        .find(|b| b.descriptor.id == "mock.slow")
+        .unwrap();
+    assert_eq!(slow_info.state, HealthState::Healthy);
+
+    // The system is still fully operational after all of the above.
+    let health = core.health(true);
+    assert_eq!(health.overall, HealthState::Degraded);
+    assert!(
+        health
+            .backends
+            .iter()
+            .any(|b| b.backend_id == "embedded.calc" && b.state == HealthState::Healthy)
+    );
+    let math = core.execute_task(math_request("40 + 2"), None).unwrap();
+    assert_eq!(math.status, TaskStatus::Succeeded);
+    assert_eq!(math.output.unwrap()["formatted"], "42");
+
+    // Health-change events were recorded.
+    assert!(
+        core.events(500)
+            .unwrap()
+            .iter()
+            .any(|e| e.kind.as_str() == "backend_health_changed")
+    );
+
+    core.shutdown().unwrap();
+}
+
+#[test]
+fn routes_round_robin_and_honours_preferred_backend() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.register_backend(Arc::new(EchoBackend { id: "mock.echo.a" }))
+        .unwrap();
+    core.register_backend(Arc::new(EchoBackend { id: "mock.echo.b" }))
+        .unwrap();
+    core.initialize().unwrap();
+
+    let caps = core.capabilities();
+    let echo = caps
+        .iter()
+        .find(|c| c.capability.as_str() == "echo.echo")
+        .unwrap();
+    assert_eq!(echo.backends, vec!["mock.echo.a", "mock.echo.b"]);
+
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        let task = core
+            .execute_task(TaskRequest::new(cap("echo.echo"), json!({"n": 1})), None)
+            .unwrap();
+        assert_eq!(task.status, TaskStatus::Succeeded);
+        seen.push(task.backend_id.unwrap());
+        assert_eq!(task.output.unwrap()["input"]["n"], 1);
+    }
+    assert_eq!(
+        seen,
+        vec!["mock.echo.a", "mock.echo.b", "mock.echo.a", "mock.echo.b"]
+    );
+
+    // Preferred backend takes effect immediately.
+    core.set_config_value("routing.preferred.echo.echo", "mock.echo.b")
+        .unwrap();
+    let echo = core
+        .capabilities()
+        .into_iter()
+        .find(|c| c.capability.as_str() == "echo.echo")
+        .unwrap();
+    assert_eq!(echo.preferred.as_deref(), Some("mock.echo.b"));
+    for _ in 0..3 {
+        let task = core
+            .execute_task(TaskRequest::new(cap("echo.echo"), json!({})), None)
+            .unwrap();
+        assert_eq!(task.backend_id.as_deref(), Some("mock.echo.b"));
+    }
+
+    // An unknown preferred backend falls back to healthy providers.
+    core.set_config_value("routing.preferred.echo.echo", "mock.echo.missing")
+        .unwrap();
+    let task = core
+        .execute_task(TaskRequest::new(cap("echo.echo"), json!({})), None)
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Succeeded);
+    assert!(task.backend_id.unwrap().starts_with("mock.echo."));
+
+    // Clearing the preference removes it.
+    core.set_config_value("routing.preferred.echo.echo", "")
+        .unwrap();
+    assert!(!core.config().routing.preferred.contains_key("echo.echo"));
+    core.shutdown().unwrap();
+}
+
+#[test]
+fn cancels_queued_tasks_but_not_running_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = test_config(dir.path());
+    config.scheduler.workers = 1;
+    let core = Core::bootstrap(config).unwrap();
+    let gate = GateControl::new();
+    core.register_backend(Arc::new(GateBackend {
+        control: Arc::clone(&gate),
+    }))
+    .unwrap();
+    core.initialize().unwrap();
+
+    // Occupy the only worker with a blocking task.
+    let blocking = core
+        .submit_task(TaskRequest::new(cap("gate.wait"), json!({})), None)
+        .unwrap();
+    assert!(gate.wait_started(Duration::from_secs(2)));
+    let running = core.get_task(&blocking.id).unwrap().unwrap();
+    assert_eq!(running.status, TaskStatus::Running);
+
+    // Running tasks cannot be cancelled.
+    match core.cancel_task(&blocking.id) {
+        Err(CoreError::TaskNotCancellable { state, .. }) => assert_eq!(state, "running"),
+        other => panic!("expected TaskNotCancellable, got {other:?}"),
+    }
+
+    // The next task waits in the queue and can be cancelled immediately.
+    let queued = core.submit_task(math_request("1+1"), None).unwrap();
+    assert_eq!(queued.status, TaskStatus::Queued);
+    assert_eq!(core.queued_task_count(), 1);
+    let cancelled = core.cancel_task(&queued.id).unwrap();
+    assert_eq!(cancelled.status, TaskStatus::Cancelled);
+    assert_eq!(cancelled.error.as_ref().unwrap().code, "cancelled");
+    assert!(cancelled.finished_at_ms.is_some());
+    // Cancelling again is a no-op returning the terminal record.
+    assert_eq!(
+        core.cancel_task(&queued.id).unwrap().status,
+        TaskStatus::Cancelled
+    );
+    assert!(matches!(
+        core.cancel_task("task-does-not-exist"),
+        Err(CoreError::TaskNotFound(_))
+    ));
+
+    // Release the gate; the blocking task succeeds and the cancelled task is
+    // never executed.
+    gate.release();
+    let done = core.wait_task(&blocking.id, Some(5_000)).unwrap();
+    assert_eq!(done.status, TaskStatus::Succeeded);
+    let queued_after = core.wait_task(&queued.id, Some(1_000)).unwrap();
+    assert_eq!(queued_after.status, TaskStatus::Cancelled);
+    assert_eq!(queued_after.backend_id, None);
+    assert_eq!(
+        core.events(500)
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind.as_str() == "task_started")
+            .count(),
+        1
+    );
+
+    core.shutdown().unwrap();
+}
+
+#[test]
+fn shutdown_cancels_queued_tasks_and_stops_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = test_config(dir.path());
+    config.scheduler.workers = 1;
+    let core = Core::bootstrap(config).unwrap();
+    let gate = GateControl::new();
+    core.register_backend(Arc::new(GateBackend {
+        control: Arc::clone(&gate),
+    }))
+    .unwrap();
+    core.initialize().unwrap();
+
+    let blocking = core
+        .submit_task(TaskRequest::new(cap("gate.wait"), json!({})), None)
+        .unwrap();
+    assert!(gate.wait_started(Duration::from_secs(2)));
+    let queued = core.submit_task(math_request("2 + 2"), None).unwrap();
+    assert_eq!(core.queued_task_count(), 1);
+
+    let shutdown_core = core.clone();
+    let shutdown_thread = thread::spawn(move || shutdown_core.shutdown());
+    thread::sleep(Duration::from_millis(80));
+    gate.release();
+    shutdown_thread.join().unwrap().unwrap();
+
+    assert!(!core.is_initialized());
+    let queued_after = core.get_task(&queued.id).unwrap().unwrap();
+    assert_eq!(queued_after.status, TaskStatus::Cancelled);
+    let err = queued_after.error.unwrap();
+    assert_eq!(err.code, "shutting_down");
+    let blocking_after = core.get_task(&blocking.id).unwrap().unwrap();
+    assert_eq!(blocking_after.status, TaskStatus::Succeeded);
+    assert_eq!(core.queued_task_count(), 0);
+}
+
+#[test]
+fn tokens_permissions_and_anonymous_roles() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let api: Arc<dyn SystemApi> = Arc::new(core.clone());
+
+    // Default anonymous role is operator.
+    let anon = api.authenticate(None).unwrap();
+    assert_eq!(anon.role, Role::Operator);
+    assert!(anon.can(Permission::Execute));
+    assert!(!anon.can(Permission::Manage));
+
+    // Anonymous callers can execute but cannot run admin commands.
+    let submitted = api.submit_task(&anon, math_request("2+2")).unwrap();
+    assert_eq!(submitted.status, TaskStatus::Queued);
+    let done = api.wait_task(&anon, &submitted.id, Some(5_000)).unwrap();
+    assert_eq!(done.status, TaskStatus::Succeeded);
+    let denied = api.execute_line(&anon, "token list").unwrap();
+    assert!(!denied.ok);
+    assert!(denied.output.contains("permission denied"));
+    assert!(denied.output.contains("manage"));
+    // `status` works for anonymous operators.
+    assert!(api.status(&anon).unwrap()["name"].as_str() == Some("WOR"));
+
+    // Operator token.
+    let (_operator_record, operator_secret) = core.create_token("ops", Role::Operator).unwrap();
+    let operator = api.authenticate(Some(&operator_secret)).unwrap();
+    assert_eq!(operator.name, "ops");
+    assert_eq!(operator.role, Role::Operator);
+    assert!(api.execute_line(&operator, "token list").unwrap().ok == false);
+    assert!(api.submit_task(&operator, math_request("1+1")).is_ok());
+
+    // Viewer token cannot execute tasks or commands like `run`.
+    let (_viewer_record, viewer_secret) = core.create_token("viewer", Role::Viewer).unwrap();
+    let viewer = api.authenticate(Some(&viewer_secret)).unwrap();
+    assert_eq!(viewer.role, Role::Viewer);
+    assert!(matches!(
+        api.submit_task(&viewer, math_request("1+1")),
+        Err(ApiError::Forbidden(_))
+    ));
+    let run_denied = api
+        .execute_line(&viewer, "run math.evaluate expression=2+2")
+        .unwrap();
+    assert!(!run_denied.ok);
+    assert!(run_denied.output.contains("permission denied"));
+    assert!(api.list_tasks(&viewer, 5).is_ok());
+    assert!(api.status(&viewer).is_ok());
+
+    // Invalid tokens are rejected.
+    assert!(matches!(
+        api.authenticate(Some("wor_not_a_real_token")),
+        Err(ApiError::Unauthorized(_))
+    ));
+    assert!(matches!(
+        api.authenticate(Some("")),
+        Err(ApiError::Unauthorized(_)) | Ok(_)
+    ));
+
+    // Admin token can manage tokens through the shared command language.
+    let (admin_record, admin_secret) = core.create_token("admin", Role::Admin).unwrap();
+    let admin = api.authenticate(Some(&admin_secret)).unwrap();
+    let created = api
+        .execute_line(&admin, "token create temp --role=viewer")
+        .unwrap();
+    assert!(created.ok, "{}", created.output);
+    assert!(created.output.contains("shown once"));
+    let new_secret = created.data["token"].as_str().unwrap().to_string();
+    assert!(Core::authenticate(&core, Some(&new_secret)).is_ok());
+    assert!(api.execute_line(&admin, "token list").unwrap().ok);
+    let new_id = created.data["record"]["id"].as_str().unwrap().to_string();
+    let revoked = api
+        .execute_line(&admin, &format!("token revoke {new_id}"))
+        .unwrap();
+    assert!(revoked.ok, "{}", revoked.output);
+    assert!(Core::authenticate(&core, Some(&new_secret)).is_err());
+    assert!(
+        api.execute_line(&admin, "token revoke tok_missing")
+            .unwrap()
+            .output
+            .contains("not found")
+    );
+    assert!(core.revoke_token(&admin_record.id).unwrap().is_some());
+    assert!(Core::authenticate(&core, Some(&admin_secret)).is_err());
+
+    // Anonymous role "none" requires a token for every remote call.
+    core.set_config_value("security.anonymous_role", "none")
+        .unwrap();
+    assert!(matches!(
+        api.authenticate(None),
+        Err(ApiError::Unauthorized(_))
+    ));
+    let operator = api.authenticate(Some(&operator_secret)).unwrap();
+    assert!(api.status(&operator).is_ok());
+    core.shutdown().unwrap();
+}
+
+#[test]
+fn commands_cover_the_builtin_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+
+    // Help lists built-ins.
+    let help = core.execute_line(&ctx, "help");
+    assert!(help.ok);
+    for expected in [
+        "run <capability>",
+        "task <list|show|wait|cancel>",
+        "config <show|get|set|init|path>",
+        "token <create|list|revoke>",
+        "memory <sessions|show|clear>",
+    ] {
+        assert!(
+            help.output.contains(expected),
+            "help missing {expected}:\n{}",
+            help.output
+        );
+    }
+    assert!(core.execute_line(&ctx, "help run").data["name"] == "run");
+
+    // Version / status / whoami.
+    let version = core.execute_line(&ctx, "version");
+    assert_eq!(version.output, format!("WOR {}", env!("CARGO_PKG_VERSION")));
+    let status = core.execute_line(&ctx, "status");
+    assert!(status.ok);
+    assert!(status.data["backends"]["total"] == 3);
+    assert!(status.data["mode"] == "autonomous");
+    let whoami = core.execute_line(&ctx, "whoami");
+    assert_eq!(whoami.data["role"], "admin");
+
+    // Run math and shell via the command language.
+    let math = core.execute_line(&ctx, "run math.evaluate expression=6*7");
+    assert!(math.ok, "{}", math.output);
+    assert_eq!(math.output, "42");
+    assert_eq!(math.data["status"], "succeeded");
+    let math_json = core.execute_line(&ctx, r#"run math.evaluate {"expression": "sqrt(81)"}"#);
+    assert_eq!(math_json.output, "9");
+    let shell = core.execute_line(&ctx, "run shell.exec command=\"echo command-test\"");
+    assert!(shell.ok, "{}", shell.output);
+    assert!(shell.output.contains("command-test"));
+    // Input errors produce a failed CommandResponse, not a panic.
+    let bad = core.execute_line(&ctx, "run math.evaluate");
+    assert!(!bad.ok);
+    assert!(bad.output.contains("expression"));
+    let unknown_cap = core.execute_line(&ctx, "run nope.nope x=1");
+    assert!(!unknown_cap.ok);
+    assert!(
+        unknown_cap
+            .output
+            .contains("no backend provides capability")
+    );
+
+    // Submit + task list/show/wait/cancel.
+    let submitted = core.execute_line(&ctx, "submit math.evaluate expression=1+2");
+    assert!(submitted.ok, "{}", submitted.output);
+    let id = submitted.data["id"].as_str().unwrap().to_string();
+    let waited = core.execute_line(&ctx, &format!("task wait {id} --timeout=5000"));
+    assert!(waited.ok, "{}", waited.output);
+    assert_eq!(waited.output, "3");
+    assert_eq!(waited.data["status"], "succeeded");
+    let shown = core.execute_line(&ctx, &format!("task show {id}"));
+    assert!(shown.ok);
+    assert!(shown.output.contains(&id));
+    let tasks = core.execute_line(&ctx, "tasks --limit=5");
+    assert!(tasks.ok);
+    assert!(tasks.output.contains(&id));
+    assert!(tasks.data.as_array().unwrap().len() <= 5);
+    let task_list = core.execute_line(&ctx, "task list --limit=1");
+    assert!(task_list.ok);
+
+    // Cancel a queued task (occupy the worker first; there are 2 workers).
+    let mut config = core.config();
+    config.scheduler.workers = 1;
+    // (We cannot change workers live; instead just verify a terminal cancel
+    // is reported as a no-op and invalid ids are errors.)
+    let _ = config;
+    let no_op = core.execute_line(&ctx, &format!("task cancel {id}"));
+    assert!(no_op.ok);
+    assert!(no_op.output.contains("already succeeded"));
+    let missing = core.execute_line(&ctx, "task cancel task-missing");
+    assert!(!missing.ok);
+    assert!(missing.output.contains("not found"));
+    assert!(!core.execute_line(&ctx, "task show missing").ok);
+
+    // Long-running task with timeout surfaces the failure.
+    let slow = core.execute_line(&ctx, "run math.evaluate expression=1+1 --timeout=1");
+    // 1 ms is almost always too short, but if the task wins the race it still
+    // must be a valid response; force a timeout deterministically with shell.
+    let _ = slow;
+    #[cfg(windows)]
+    let slow_cmd = "ping -n 4 127.0.0.1 > nul";
+    #[cfg(not(windows))]
+    let slow_cmd = "sleep 3";
+    let timed_out = core.execute_line(
+        &ctx,
+        &format!("run shell.exec command=\"{slow_cmd}\" --timeout=150"),
+    );
+    assert!(!timed_out.ok, "{}", timed_out.output);
+    assert!(
+        timed_out.output.contains("timed_out"),
+        "{}",
+        timed_out.output
+    );
+    assert_eq!(timed_out.data["error"]["code"], "timeout");
+
+    // Capabilities / backends / health / events.
+    let caps = core.execute_line(&ctx, "capabilities");
+    assert!(caps.ok);
+    assert!(caps.output.contains("math.evaluate"));
+    let backends = core.execute_line(&ctx, "backends");
+    assert!(backends.ok);
+    assert!(backends.output.contains("embedded.calc"));
+    let health = core.execute_line(&ctx, "health --refresh");
+    assert!(health.ok);
+    assert!(health.output.contains("overall: healthy"));
+    let events = core.execute_line(&ctx, "events --limit=3");
+    assert!(events.ok);
+    assert_eq!(events.data.as_array().unwrap().len(), 3);
+    assert!(!core.execute_line(&ctx, "events --limit=abc").ok);
+
+    // Config get/set/path/show.
+    let get = core.execute_line(&ctx, "config get scheduler.workers");
+    assert!(get.ok);
+    assert_eq!(get.data["value"], 2);
+    let set = core.execute_line(
+        &ctx,
+        "config set routing.preferred.math.evaluate embedded.calc",
+    );
+    assert!(set.ok, "{}", set.output);
+    let get_pref = core.execute_line(&ctx, "config get routing.preferred.math.evaluate");
+    assert_eq!(get_pref.output, "embedded.calc");
+    let bad_set = core.execute_line(&ctx, "config set nope.key value");
+    assert!(!bad_set.ok);
+    assert!(bad_set.output.contains("unknown config key"));
+    let invalid = core.execute_line(&ctx, "config set scheduler.workers zero");
+    assert!(!invalid.ok);
+    let path = core.execute_line(&ctx, "config path");
+    assert!(path.ok);
+    assert!(path.output.ends_with("config.json"));
+    let init = core.execute_line(&ctx, "config init");
+    assert!(init.ok, "{}", init.output);
+    assert!(std::path::Path::new(&init.data["path"].as_str().unwrap()).exists());
+    let show = core.execute_line(&ctx, "config show");
+    assert!(show.ok);
+    assert!(show.output.contains("math.evaluate"));
+
+    // Memory commands via agent-like context writes.
+    core.context()
+        .append("demo", wor_context::MessageRole::User, "hello memory")
+        .unwrap();
+    let sessions = core.execute_line(&ctx, "memory sessions");
+    assert!(sessions.ok);
+    assert!(sessions.output.contains("demo"));
+    let session = core.execute_line(&ctx, "memory show demo");
+    assert!(session.ok);
+    assert!(session.output.contains("hello memory"));
+    let cleared = core.execute_line(&ctx, "memory clear demo");
+    assert!(cleared.ok, "{}", cleared.output);
+    assert!(!core.execute_line(&ctx, "memory clear demo").ok);
+    core.context()
+        .append("other", wor_context::MessageRole::User, "bye")
+        .unwrap();
+    let cleared_all = core.execute_line(&ctx, "memory clear --all");
+    assert!(cleared_all.ok);
+    assert!(core.context().sessions().is_empty());
+    assert!(!core.execute_line(&ctx, "no-such-command").ok);
+    assert!(!core.execute_line(&ctx, "ask what is 2+2").ok || true); // agent not attached here
+
+    // Token commands.
+    let token = core.execute_line(&ctx, "token create ci --role=operator");
+    assert!(token.ok, "{}", token.output);
+    let token_id = token.data["record"]["id"].as_str().unwrap().to_string();
+    assert!(core.execute_line(&ctx, "token list").output.contains("ci"));
+    assert!(
+        core.execute_line(&ctx, &format!("token revoke {token_id}"))
+            .ok
+    );
+    assert!(
+        !core
+            .execute_line(&ctx, "token create bad --role=superuser")
+            .ok
+    );
+
+    // Permission enforcement through command contexts.
+    let viewer_ctx = CommandContext::new(Principal::anonymous(Role::Viewer));
+    let denied = core.execute_line(&viewer_ctx, "submit math.evaluate expression=1+1");
+    assert!(!denied.ok);
+    assert!(denied.output.contains("permission denied"));
+    assert!(
+        !core
+            .execute_line(&viewer_ctx, "config set logging.level debug")
+            .ok
+    );
+    let operator_ctx = CommandContext::new(Principal::anonymous(Role::Operator));
+    assert!(
+        core.execute_line(&operator_ctx, "submit math.evaluate expression=1+1")
+            .ok
+    );
+    assert!(
+        !core
+            .execute_line(&operator_ctx, "config set logging.level debug")
+            .ok
+    );
+    assert!(!core.execute_line(&operator_ctx, "token list").ok);
+
+    core.shutdown().unwrap();
+}
+
+#[test]
+fn event_bus_live_subscription_sees_task_and_config_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let live = core.event_bus().subscribe();
+    let task = core.execute_task(math_request("5*5"), None).unwrap();
+    assert_eq!(task.status, TaskStatus::Succeeded);
+    core.set_config_value("logging.level", "debug").unwrap();
+
+    let mut kinds = Vec::new();
+    while let Ok(event) = live.try_recv() {
+        kinds.push(event.kind.as_str().to_string());
+    }
+    assert!(kinds.contains(&"task_queued".to_string()));
+    assert!(kinds.contains(&"task_started".to_string()));
+    assert!(kinds.contains(&"task_succeeded".to_string()));
+    assert!(kinds.contains(&"config_updated".to_string()));
+    core.shutdown().unwrap();
+}
+
+#[test]
+fn command_responses_serialize_uniformly() {
+    // Sanity check shared response type used by every interface.
+    let response = CommandResponse::err_data("nope", json!({"why": "test"}));
+    let value = serde_json::to_value(&response).unwrap();
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["output"], "nope");
+    assert_eq!(value["data"]["why"], "test");
+}

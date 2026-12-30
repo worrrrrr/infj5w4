@@ -1,0 +1,8 @@
+/target
+**/*.rs.bk
+/.wor
+apps/web/ui/node_modules
+apps/web/ui/build
+apps/web/ui/.svelte-kit
+apps/web/ui/.output
+*.redb

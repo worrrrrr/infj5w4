@@ -1,0 +1,17 @@
+[package]
+name = "wor-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Embedded persistent storage (redb) for WOR tasks, events and key-value data"
+
+[dependencies]
+wor-model.workspace = true
+wor-event.workspace = true
+redb.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

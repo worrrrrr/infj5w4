@@ -1,0 +1,858 @@
+//! Built-in WOR commands. Every interface executes these through the same
+//! `CommandRunner` implementation on the core.
+
+use crate::{Core, lock_rw};
+use serde::Serialize;
+use serde_json::{Value, json};
+use wor_command::{
+    Command, CommandContext, CommandResponse, CommandRunner, CommandSpec, format_help, parse_input,
+};
+use wor_model::{Capability, Permission, Principal, Role, Task, TaskRequest, TaskStatus};
+
+fn builtin_specs() -> Vec<CommandSpec> {
+    vec![
+        CommandSpec::new(
+            "help",
+            "help [command]",
+            "Show available commands or details for one",
+        ),
+        CommandSpec::new("version", "version", "Show the WOR version"),
+        CommandSpec::new(
+            "status",
+            "status",
+            "Show system overview and current principal",
+        ),
+        CommandSpec::new(
+            "health",
+            "health [--refresh]",
+            "Show backend and overall health",
+        ),
+        CommandSpec::new(
+            "backends",
+            "backends",
+            "List backends with state, stats and capabilities",
+        ),
+        CommandSpec::new(
+            "capabilities",
+            "capabilities",
+            "List capabilities and the backends that provide them",
+        ),
+        CommandSpec::new(
+            "run",
+            "run <capability> [key=value... | json]",
+            "Execute a capability now and print its result",
+        ),
+        CommandSpec::new(
+            "submit",
+            "submit <capability> [key=value... | json]",
+            "Queue a capability in the background",
+        ),
+        CommandSpec::new("tasks", "tasks [--limit=N]", "List recent tasks"),
+        CommandSpec::new(
+            "task",
+            "task <list|show|wait|cancel> ...",
+            "List, inspect, wait for or cancel tasks",
+        ),
+        CommandSpec::new(
+            "events",
+            "events [--limit=N]",
+            "Show recent persisted events",
+        ),
+        CommandSpec::new(
+            "config",
+            "config <show|get|set|init|path> ...",
+            "Inspect or update configuration",
+        ),
+        CommandSpec::new(
+            "token",
+            "token <create|list|revoke> ...",
+            "Manage API tokens",
+        )
+        .admin(),
+        CommandSpec::new(
+            "memory",
+            "memory <sessions|show|clear> ...",
+            "Inspect or clear agent session memory",
+        ),
+        CommandSpec::new("whoami", "whoami", "Show the current principal"),
+    ]
+}
+
+fn to_value<T: Serialize>(value: &T) -> Value {
+    serde_json::to_value(value).unwrap_or(Value::Null)
+}
+
+fn require(principal: &Principal, permission: Permission) -> Result<(), CommandResponse> {
+    if principal.can(permission) {
+        Ok(())
+    } else {
+        Err(CommandResponse::err(format!(
+            "permission denied: this command requires the '{}' permission (principal '{}' has role '{}')",
+            permission, principal.name, principal.role
+        )))
+    }
+}
+
+fn missing_arg(usage: &str) -> CommandResponse {
+    CommandResponse::err(format!("missing argument. usage: {usage}"))
+}
+
+fn parse_limit(command: &Command, default: usize, max: usize) -> Result<usize, CommandResponse> {
+    match command.flag("limit") {
+        None => Ok(default.min(max).max(1)),
+        Some(raw) => raw.parse::<usize>().map(|n| n.clamp(1, max)).map_err(|_| {
+            CommandResponse::err(format!(
+                "invalid --limit value '{raw}': expected a positive integer"
+            ))
+        }),
+    }
+}
+
+fn render_output(output: Option<&Value>) -> String {
+    match output {
+        None | Some(Value::Null) => "(no output)".to_string(),
+        Some(Value::String(text)) => text.clone(),
+        Some(value) => {
+            if let Some(formatted) = value.get("formatted").and_then(Value::as_str) {
+                return formatted.to_string();
+            }
+            serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+        }
+    }
+}
+
+fn error_text(task: &Task) -> String {
+    match &task.error {
+        Some(error) => format!("{}: {}", error.code, error.message),
+        None => "unknown error".to_string(),
+    }
+}
+
+/// Format Unix milliseconds as `YYYY-MM-DDTHH:MM:SSZ` (UTC).
+fn format_ts(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    let second = rem % 60;
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+impl CommandRunner for Core {
+    fn run_command(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        match command.name.as_str() {
+            "help" => self.cmd_help(command),
+            "version" => CommandResponse::ok_data(
+                format!("WOR {version}", version = crate::VERSION),
+                json!({"name": "WOR", "version": crate::VERSION}),
+            ),
+            "status" => self.cmd_status(ctx),
+            "health" => self.cmd_health(ctx, command),
+            "backends" => self.cmd_backends(ctx),
+            "capabilities" | "caps" => self.cmd_capabilities(ctx),
+            "run" => self.cmd_run(ctx, command),
+            "submit" => self.cmd_submit(ctx, command),
+            "tasks" => self.cmd_tasks(ctx, command),
+            "task" => self.cmd_task(ctx, command),
+            "events" => self.cmd_events(ctx, command),
+            "config" => self.cmd_config(ctx, command),
+            "token" => self.cmd_token(ctx, command),
+            "memory" => self.cmd_memory(ctx, command),
+            "whoami" => self.cmd_whoami(ctx),
+            other => {
+                let extensions = lock_rw(&self.inner.extensions).clone();
+                for extension in extensions {
+                    if let Some(response) = extension.run(ctx, command) {
+                        return response;
+                    }
+                }
+                CommandResponse::err(format!(
+                    "error: unknown command '{other}'. Run 'help' to list commands."
+                ))
+            }
+        }
+    }
+
+    fn command_specs(&self) -> Vec<CommandSpec> {
+        let mut specs = builtin_specs();
+        for extension in lock_rw(&self.inner.extensions).iter() {
+            specs.extend(extension.specs());
+        }
+        specs
+    }
+}
+
+impl Core {
+    fn cmd_help(&self, command: &Command) -> CommandResponse {
+        let specs = self.command_specs();
+        match command.arg(0) {
+            None => {
+                let text = format_help(&specs);
+                CommandResponse::ok_data(text, to_value(&specs))
+            }
+            Some(requested) => {
+                let name = match requested {
+                    "caps" => "capabilities",
+                    other => other,
+                };
+                match specs
+                    .iter()
+                    .find(|spec| spec.name.eq_ignore_ascii_case(name))
+                {
+                    Some(spec) => {
+                        let admin = if spec.admin_only {
+                            "\n  requires: manage permission (admin role)"
+                        } else {
+                            ""
+                        };
+                        CommandResponse::ok_data(
+                            format!(
+                                "{name} — {summary}\n  usage: {usage}{admin}",
+                                summary = spec.summary,
+                                usage = spec.usage
+                            ),
+                            to_value(spec),
+                        )
+                    }
+                    None => CommandResponse::err(format!("unknown command '{requested}'")),
+                }
+            }
+        }
+    }
+
+    fn cmd_status(&self, ctx: &CommandContext) -> CommandResponse {
+        if let Err(resp) = require(&ctx.principal, Permission::Read) {
+            return resp;
+        }
+        let value = self.status_value(&ctx.principal);
+        let principal = &ctx.principal;
+        let text = format!(
+            "WOR {} ({}, {})\nprincipal: {} ({}, via {})\ndata dir: {}\nbackends: {} total (healthy {}, degraded {}, unhealthy {}, unknown {})\ncapabilities: {}\ntasks: {} total\nmemory: {} sessions, {} messages",
+            value["version"].as_str().unwrap_or(crate::VERSION),
+            value["state"].as_str().unwrap_or("unknown"),
+            value["mode"].as_str().unwrap_or("autonomous"),
+            principal.name,
+            principal.role,
+            principal.source,
+            value["data_dir"].as_str().unwrap_or(""),
+            value["backends"]["total"],
+            value["backends"]["healthy"],
+            value["backends"]["degraded"],
+            value["backends"]["unhealthy"],
+            value["backends"]["unknown"],
+            value["capabilities"],
+            value["tasks"]["total"],
+            value["memory"]["sessions"],
+            value["memory"]["messages"],
+        );
+        CommandResponse::ok_data(text, value)
+    }
+
+    fn cmd_health(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        if let Err(resp) = require(&ctx.principal, Permission::Read) {
+            return resp;
+        }
+        let health = self.health(command.flag_bool("refresh"));
+        let mut text = format!("overall: {}", health.overall);
+        if health.backends.is_empty() {
+            text.push_str("\n(no backends registered)");
+        }
+        for backend in &health.backends {
+            let checked = backend
+                .checked_at_ms
+                .map(format_ts)
+                .unwrap_or_else(|| "-".to_string());
+            text.push_str(&format!(
+                "\n{:<18} {:<10} {:<28} {}",
+                backend.backend_id, backend.state, backend.message, checked
+            ));
+        }
+        CommandResponse::ok_data(text, to_value(&health))
+    }
+
+    fn cmd_backends(&self, ctx: &CommandContext) -> CommandResponse {
+        if let Err(resp) = require(&ctx.principal, Permission::Read) {
+            return resp;
+        }
+        let backends = self.backends();
+        let mut text = format!(
+            "{:<20} {:<10} {:<10} {:<12} {:<10} {}",
+            "ID", "KIND", "STATE", "TASKS(OK)", "VERSION", "NAME"
+        );
+        for backend in &backends {
+            text.push_str(&format!(
+                "\n{:<20} {:<10} {:<10} {:<12} {:<10} {}",
+                backend.descriptor.id,
+                backend.descriptor.kind.to_string(),
+                backend.state.to_string(),
+                format!(
+                    "{}/{}",
+                    backend.stats.tasks_succeeded, backend.stats.tasks_total
+                ),
+                backend.descriptor.version,
+                backend.descriptor.name,
+            ));
+            let caps: Vec<&str> = backend
+                .descriptor
+                .capabilities
+                .iter()
+                .map(|c| c.as_str())
+                .collect();
+            text.push_str(&format!("\n    capabilities: {}", caps.join(", ")));
+            if let Some(error) = &backend.last_error {
+                text.push_str(&format!(
+                    "\n    last error: {}: {}",
+                    error.code, error.message
+                ));
+            }
+        }
+        CommandResponse::ok_data(text, to_value(&backends))
+    }
+
+    fn cmd_capabilities(&self, ctx: &CommandContext) -> CommandResponse {
+        if let Err(resp) = require(&ctx.principal, Permission::Read) {
+            return resp;
+        }
+        let capabilities = self.capabilities();
+        let mut text = format!("{:<22} {:<36} {}", "CAPABILITY", "BACKENDS", "PREFERRED");
+        for info in &capabilities {
+            text.push_str(&format!(
+                "\n{:<22} {:<36} {}",
+                info.capability.as_str(),
+                info.backends.join(", "),
+                info.preferred.as_deref().unwrap_or("-"),
+            ));
+        }
+        CommandResponse::ok_data(text, to_value(&capabilities))
+    }
+
+    fn cmd_run(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+            return resp;
+        }
+        let Some(raw_capability) = command.arg(0) else {
+            return missing_arg("run <capability> [key=value... | json]");
+        };
+        let capability = match Capability::new(raw_capability) {
+            Ok(cap) => cap,
+            Err(err) => return CommandResponse::err(format!("error: {err}")),
+        };
+        let input = match parse_input(&command.args[1..]) {
+            Ok(input) => input,
+            Err(err) => return CommandResponse::err(format!("error: {err}")),
+        };
+        let mut request = TaskRequest::new(capability, input);
+        if let Some(timeout) = command.flag("timeout") {
+            match timeout.parse::<u64>() {
+                Ok(ms) if ms > 0 => request = request.with_timeout_ms(ms),
+                _ => {
+                    return CommandResponse::err(format!(
+                        "invalid --timeout value '{timeout}': expected a positive integer"
+                    ));
+                }
+            }
+        }
+        let task = match self.execute_task(request, Some(ctx.principal.name.clone())) {
+            Ok(task) => task,
+            Err(err) => return CommandResponse::err(format!("error: {err}")),
+        };
+        let data = to_value(&task);
+        match task.status {
+            TaskStatus::Succeeded => {
+                CommandResponse::ok_data(render_output(task.output.as_ref()), data)
+            }
+            _ => CommandResponse::err_data(
+                format!("task {} {}: {}", task.id, task.status, error_text(&task)),
+                data,
+            ),
+        }
+    }
+
+    fn cmd_submit(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+            return resp;
+        }
+        let Some(raw_capability) = command.arg(0) else {
+            return missing_arg("submit <capability> [key=value... | json]");
+        };
+        let capability = match Capability::new(raw_capability) {
+            Ok(cap) => cap,
+            Err(err) => return CommandResponse::err(format!("error: {err}")),
+        };
+        let input = match parse_input(&command.args[1..]) {
+            Ok(input) => input,
+            Err(err) => return CommandResponse::err(format!("error: {err}")),
+        };
+        let mut request = TaskRequest::new(capability, input);
+        if let Some(timeout) = command.flag("timeout") {
+            match timeout.parse::<u64>() {
+                Ok(ms) if ms > 0 => request = request.with_timeout_ms(ms),
+                _ => {
+                    return CommandResponse::err(format!(
+                        "invalid --timeout value '{timeout}': expected a positive integer"
+                    ));
+                }
+            }
+        }
+        match self.submit_task(request, Some(ctx.principal.name.clone())) {
+            Ok(task) => CommandResponse::ok_data(
+                format!(
+                    "submitted task {} ({}) — use 'task wait {}' to wait for it",
+                    task.id, task.capability, task.id
+                ),
+                to_value(&task),
+            ),
+            Err(err) => CommandResponse::err(format!("error: {err}")),
+        }
+    }
+
+    fn cmd_tasks(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        if let Err(resp) = require(&ctx.principal, Permission::Read) {
+            return resp;
+        }
+        let limit = match parse_limit(command, 20, 200) {
+            Ok(limit) => limit,
+            Err(resp) => return resp,
+        };
+        let tasks = match self.list_tasks(limit) {
+            Ok(tasks) => tasks,
+            Err(err) => return CommandResponse::err(format!("error: {err}")),
+        };
+        let text = if tasks.is_empty() {
+            "no tasks".to_string()
+        } else {
+            let mut text = format!(
+                "{:<18} {:<11} {:<18} {:<18} {:<22} {}",
+                "ID", "STATUS", "CAPABILITY", "BACKEND", "CREATED", "REQUESTED BY"
+            );
+            for task in &tasks {
+                text.push_str(&format!(
+                    "\n{:<18} {:<11} {:<18} {:<18} {:<22} {}",
+                    task.id,
+                    task.status.to_string(),
+                    task.capability.as_str(),
+                    task.backend_id.as_deref().unwrap_or("-"),
+                    format_ts(task.created_at_ms),
+                    task.requested_by.as_deref().unwrap_or("-"),
+                ));
+            }
+            text
+        };
+        CommandResponse::ok_data(text, to_value(&tasks))
+    }
+
+    fn cmd_task(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        let sub = command.arg(0).unwrap_or("list");
+        match sub {
+            "list" => self.cmd_tasks(ctx, command),
+            "show" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let Some(id) = command.arg(1) else {
+                    return missing_arg("task show <id>");
+                };
+                match self.get_task(id) {
+                    Ok(Some(task)) => {
+                        let text = serde_json::to_string_pretty(&task)
+                            .unwrap_or_else(|_| format!("{task:?}"));
+                        CommandResponse::ok_data(text, to_value(&task))
+                    }
+                    Ok(None) => CommandResponse::err(format!("task '{id}' not found")),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "wait" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let Some(id) = command.arg(1) else {
+                    return missing_arg("task wait <id> [--timeout=ms]");
+                };
+                let timeout_ms = match command.flag("timeout") {
+                    None => 60_000u64,
+                    Some(raw) => match raw.parse::<u64>() {
+                        Ok(ms) if ms > 0 => ms.min(3_600_000),
+                        _ => {
+                            return CommandResponse::err(format!(
+                                "invalid --timeout value '{raw}': expected a positive integer"
+                            ));
+                        }
+                    },
+                };
+                match self.wait_task(id, Some(timeout_ms)) {
+                    Ok(task) => {
+                        let data = to_value(&task);
+                        match task.status {
+                            TaskStatus::Succeeded => {
+                                CommandResponse::ok_data(render_output(task.output.as_ref()), data)
+                            }
+                            status if status.is_terminal() => CommandResponse::err_data(
+                                format!("task {} {}: {}", task.id, status, error_text(&task)),
+                                data,
+                            ),
+                            status => CommandResponse::err_data(
+                                format!(
+                                    "task {} is still {} after {timeout_ms} ms",
+                                    task.id, status
+                                ),
+                                data,
+                            ),
+                        }
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "cancel" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(id) = command.arg(1) else {
+                    return missing_arg("task cancel <id>");
+                };
+                match self.cancel_task(id) {
+                    Ok(task) => {
+                        let data = to_value(&task);
+                        if task.status == TaskStatus::Cancelled {
+                            CommandResponse::ok_data(
+                                format!("cancelled task {} ({})", task.id, task.capability),
+                                data,
+                            )
+                        } else {
+                            CommandResponse::ok_data(
+                                format!(
+                                    "task {} is already {}; nothing to cancel",
+                                    task.id, task.status
+                                ),
+                                data,
+                            )
+                        }
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            other => CommandResponse::err(format!(
+                "unknown task subcommand '{other}'. usage: task <list|show|wait|cancel> ..."
+            )),
+        }
+    }
+
+    fn cmd_events(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        if let Err(resp) = require(&ctx.principal, Permission::Read) {
+            return resp;
+        }
+        let limit = match parse_limit(command, 20, 1000) {
+            Ok(limit) => limit,
+            Err(resp) => return resp,
+        };
+        match self.events(limit) {
+            Ok(events) => {
+                let text = if events.is_empty() {
+                    "no events".to_string()
+                } else {
+                    events
+                        .iter()
+                        .map(|event| {
+                            format!(
+                                "{}  {:<22} {:<10} {}",
+                                format_ts(event.timestamp_ms),
+                                event.kind.as_str(),
+                                event.source,
+                                event.data
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                CommandResponse::ok_data(text, to_value(&events))
+            }
+            Err(err) => CommandResponse::err(format!("error: {err}")),
+        }
+    }
+
+    fn cmd_config(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        let sub = command.arg(0).unwrap_or("show");
+        match sub {
+            "show" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let value = self.config().to_json();
+                let text = serde_json::to_string_pretty(&value).unwrap_or_default();
+                CommandResponse::ok_data(text, value)
+            }
+            "get" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let Some(key) = command.arg(1) else {
+                    return missing_arg("config get <key>");
+                };
+                match self.config().get_value(key) {
+                    Ok(value) => {
+                        let text = match &value {
+                            Value::String(text) => text.clone(),
+                            Value::Null => "null".to_string(),
+                            other => other.to_string(),
+                        };
+                        CommandResponse::ok_data(text, json!({"key": key, "value": value}))
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "set" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Manage) {
+                    return resp;
+                }
+                let Some(key) = command.arg(1) else {
+                    return missing_arg("config set <key> <value>");
+                };
+                if command.args.len() < 3 {
+                    return missing_arg(
+                        "config set <key> <value> (quote an empty string to clear)",
+                    );
+                }
+                let raw_value = command.args[2..].join(" ");
+                match self.set_config_value(key, &raw_value) {
+                    Ok(value) => {
+                        let shown = match &value {
+                            Value::String(text) => text.clone(),
+                            Value::Null => "null (cleared)".to_string(),
+                            other => other.to_string(),
+                        };
+                        CommandResponse::ok_data(
+                            format!("{key} = {shown}"),
+                            json!({"key": key, "value": value}),
+                        )
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "init" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Manage) {
+                    return resp;
+                }
+                let config = self.config();
+                match config.save() {
+                    Ok(()) => {
+                        let path = self.config_path();
+                        CommandResponse::ok_data(
+                            format!("wrote configuration to {}", path.display()),
+                            json!({"path": path.display().to_string()}),
+                        )
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "path" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let path = self.config_path();
+                CommandResponse::ok_data(
+                    path.display().to_string(),
+                    json!({"path": path.display().to_string()}),
+                )
+            }
+            other => CommandResponse::err(format!(
+                "unknown config subcommand '{other}'. usage: config <show|get|set|init|path> ..."
+            )),
+        }
+    }
+
+    fn cmd_token(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        if let Err(resp) = require(&ctx.principal, Permission::Manage) {
+            return resp;
+        }
+        let sub = command.arg(0).unwrap_or("list");
+        match sub {
+            "create" => {
+                let Some(name) = command.arg(1) else {
+                    return missing_arg("token create <name> [--role=operator]");
+                };
+                let role_raw = command.flag("role").unwrap_or("operator");
+                let Some(role) = Role::parse(role_raw) else {
+                    return CommandResponse::err(format!(
+                        "error: invalid role '{role_raw}' (expected viewer, operator or admin)"
+                    ));
+                };
+                match self.create_token(name, role) {
+                    Ok((record, secret)) => {
+                        let text = format!(
+                            "created token {} for '{}' with role {}\ntoken: {}\nstore this token now: it is shown once and cannot be recovered",
+                            record.id, record.name, record.role, secret
+                        );
+                        CommandResponse::ok_data(text, json!({"record": record, "token": secret}))
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "list" => {
+                let tokens = self.list_tokens();
+                let mut text = format!("{:<18} {:<24} {:<10} {}", "ID", "NAME", "ROLE", "CREATED");
+                if tokens.is_empty() {
+                    text = "no tokens".to_string();
+                }
+                for token in &tokens {
+                    text.push_str(&format!(
+                        "\n{:<18} {:<24} {:<10} {}",
+                        token.id,
+                        token.name,
+                        token.role,
+                        format_ts(token.created_at_ms)
+                    ));
+                }
+                CommandResponse::ok_data(text, to_value(&tokens))
+            }
+            "revoke" => {
+                let Some(id) = command.arg(1) else {
+                    return missing_arg("token revoke <id>");
+                };
+                match self.revoke_token(id) {
+                    Ok(Some(record)) => CommandResponse::ok_data(
+                        format!("revoked token {} ({})", record.id, record.name),
+                        to_value(&record),
+                    ),
+                    Ok(None) => CommandResponse::err(format!("token '{id}' not found")),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            other => CommandResponse::err(format!(
+                "unknown token subcommand '{other}'. usage: token <create|list|revoke> ..."
+            )),
+        }
+    }
+
+    fn cmd_memory(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        let sub = command.arg(0).unwrap_or("sessions");
+        match sub {
+            "sessions" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let sessions = self.context().sessions();
+                let text = if sessions.is_empty() {
+                    "no sessions".to_string()
+                } else {
+                    let mut text = format!(
+                        "{:<24} {:<9} {:<22} {}",
+                        "SESSION", "MESSAGES", "UPDATED", "TITLE"
+                    );
+                    for session in &sessions {
+                        text.push_str(&format!(
+                            "\n{:<24} {:<9} {:<22} {}",
+                            session.id,
+                            session.message_count,
+                            format_ts(session.updated_at_ms),
+                            session.title.as_deref().unwrap_or("-"),
+                        ));
+                    }
+                    text
+                };
+                CommandResponse::ok_data(text, to_value(&sessions))
+            }
+            "show" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let Some(id) = command.arg(1) else {
+                    return missing_arg("memory show <session>");
+                };
+                match self.context().session(id) {
+                    Some(session) => {
+                        let mut text = format!(
+                            "session {} ({} messages)",
+                            session.id,
+                            session.messages.len()
+                        );
+                        if let Some(title) = &session.title {
+                            text.push_str(&format!(" — {title}"));
+                        }
+                        for message in &session.messages {
+                            text.push_str(&format!("\n{}: {}", message.role, message.content));
+                        }
+                        CommandResponse::ok_data(text, to_value(&session))
+                    }
+                    None => CommandResponse::err(format!("session '{id}' not found")),
+                }
+            }
+            "clear" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                if command.flag_bool("all") || command.arg(1) == Some("--all") {
+                    return match self.clear_memory(None) {
+                        Ok(count) => CommandResponse::ok_data(
+                            format!("cleared {count} session(s)"),
+                            json!({"cleared_sessions": count}),
+                        ),
+                        Err(err) => CommandResponse::err(format!("error: {err}")),
+                    };
+                }
+                let Some(id) = command.arg(1) else {
+                    return missing_arg("memory clear <session> | memory clear --all");
+                };
+                match self.clear_memory(Some(id)) {
+                    Ok(removed) if removed > 0 => CommandResponse::ok_data(
+                        format!("cleared session '{id}'"),
+                        json!({"session": id, "cleared": true}),
+                    ),
+                    Ok(_) => CommandResponse::err_data(
+                        format!("session '{id}' not found"),
+                        json!({"session": id, "cleared": false}),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            other => CommandResponse::err(format!(
+                "unknown memory subcommand '{other}'. usage: memory <sessions|show|clear> ..."
+            )),
+        }
+    }
+
+    fn cmd_whoami(&self, ctx: &CommandContext) -> CommandResponse {
+        let principal = &ctx.principal;
+        CommandResponse::ok_data(
+            format!(
+                "{} ({}, via {})",
+                principal.name, principal.role, principal.source
+            ),
+            to_value(principal),
+        )
+    }
+}
+
+/// Unit tests for command formatting helpers.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_timestamps_in_utc() {
+        assert_eq!(format_ts(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_ts(1_712_600_400_000), "2024-04-08T18:20:00Z");
+        assert_eq!(format_ts(wor_model::now_ms()).len(), 20);
+    }
+
+    #[test]
+    fn renders_outputs() {
+        assert_eq!(render_output(None), "(no output)");
+        assert_eq!(render_output(Some(&json!("hello"))), "hello");
+        assert_eq!(
+            render_output(Some(&json!({"formatted": "42", "value": 42.0}))),
+            "42"
+        );
+        assert!(render_output(Some(&json!({"a": 1}))).contains("\"a\": 1"));
+    }
+}
