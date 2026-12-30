@@ -41,6 +41,8 @@ pub enum EventKind {
     MemoryUpdated,
     ScheduleTriggered,
     PermissionUpdated,
+    ApprovalRequested,
+    ApprovalResolved,
 }
 
 impl EventKind {
@@ -71,6 +73,8 @@ impl EventKind {
             EventKind::MemoryUpdated => "memory_updated",
             EventKind::ScheduleTriggered => "schedule_triggered",
             EventKind::PermissionUpdated => "permission_updated",
+            EventKind::ApprovalRequested => "approval_requested",
+            EventKind::ApprovalResolved => "approval_resolved",
         }
     }
 }

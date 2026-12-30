@@ -1353,3 +1353,114 @@ fn permission_presets_gate_capabilities_and_require_confirmation() {
     assert_eq!(show.data["is_default"], false);
     reopened.shutdown().unwrap();
 }
+
+#[test]
+fn tool_approvals_hold_mutating_tools_until_allowed_or_denied() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+
+    let mode = core.execute_line(&ctx, "approvals mode --session=appr");
+    assert!(mode.ok, "{}", mode.output);
+    assert_eq!(mode.data["mode"], "auto");
+    let auto_run = core.execute_line(
+        &ctx,
+        r#"run shell.exec command="echo auto-ok" --session=appr"#,
+    );
+    assert!(auto_run.ok, "{}", auto_run.output);
+
+    let ask = core.execute_line(&ctx, "approvals mode ask --session=appr");
+    assert!(ask.ok, "{}", ask.output);
+    assert_eq!(ask.data["mode"], "ask");
+    // Non-mutating tools never need approval.
+    let math = core.execute_line(&ctx, "run math.evaluate expression=2+2 --session=appr");
+    assert!(math.ok, "{}", math.output);
+    assert_eq!(math.output, "4");
+
+    // shell.exec is held as a pending approval request.
+    let pending = core.execute_line(
+        &ctx,
+        r#"run shell.exec command="echo approved-tool" --session=appr"#,
+    );
+    assert!(!pending.ok);
+    assert!(
+        pending.output.contains("approval required"),
+        "{}",
+        pending.output
+    );
+    let id = pending.data["approval"]["id"].as_str().unwrap().to_string();
+    assert!(id.starts_with("apr-"), "{id}");
+    assert_eq!(pending.data["approval"]["status"], "pending");
+    assert_eq!(pending.data["approval"]["capability"], "shell.exec");
+    let list = core.execute_line(&ctx, "approvals list --session=appr");
+    assert!(list.ok, "{}", list.output);
+    assert!(list.output.contains(&id), "{}", list.output);
+    assert!(list.output.contains("pending"), "{}", list.output);
+
+    let allowed = core.execute_line(&ctx, &format!("approvals allow {id}"));
+    assert!(allowed.ok, "{}", allowed.output);
+    assert!(
+        allowed.output.contains("approved-tool"),
+        "{}",
+        allowed.output
+    );
+    assert_eq!(allowed.data["approval"]["status"], "allowed");
+    assert_eq!(allowed.data["approval"]["result_ok"], true);
+    assert!(core.pending_approvals().is_empty());
+    let again = core.execute_line(&ctx, &format!("approvals allow {id}"));
+    assert!(!again.ok);
+    assert!(again.output.contains("already allowed"), "{}", again.output);
+
+    // Denied requests never execute the tool.
+    let write_input = serde_json::to_string(&json!({
+        "path": "approval.txt",
+        "content": "should not be written",
+        "root": dir.path().join("data"),
+    }))
+    .unwrap();
+    let pending_write = core.execute_line(
+        &ctx,
+        &format!("run files.write {write_input} --session=appr"),
+    );
+    assert!(!pending_write.ok);
+    let write_id = pending_write.data["approval"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let denied = core.execute_line(&ctx, &format!("approvals deny {write_id}"));
+    assert!(denied.ok, "{}", denied.output);
+    assert_eq!(denied.data["approval"]["status"], "denied");
+    assert!(!dir.path().join("data").join("approval.txt").exists());
+    let allow_denied = core.execute_line(&ctx, &format!("approvals allow {write_id}"));
+    assert!(!allow_denied.ok);
+    assert!(
+        allow_denied.output.contains("already denied"),
+        "{}",
+        allow_denied.output
+    );
+
+    // Approval mode and request history survive a core restart.
+    core.shutdown().unwrap();
+    drop(core);
+    let reopened = Core::bootstrap(test_config(dir.path())).unwrap();
+    reopened.initialize().unwrap();
+    assert_eq!(reopened.approval_mode("appr"), "ask");
+    let history = reopened.execute_line(&ctx, "approvals list --session=appr");
+    assert!(history.ok, "{}", history.output);
+    assert!(history.output.contains(&id), "{}", history.output);
+    assert!(history.output.contains("allowed"), "{}", history.output);
+    assert!(history.output.contains("denied"), "{}", history.output);
+    let events = reopened.execute_line(&ctx, "events --limit=50");
+    assert!(
+        events.output.contains("approval_requested"),
+        "{}",
+        events.output
+    );
+    assert!(
+        events.output.contains("approval_resolved"),
+        "{}",
+        events.output
+    );
+    reopened.shutdown().unwrap();
+}

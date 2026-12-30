@@ -1,7 +1,7 @@
 //! Built-in WOR commands. Every interface executes these through the same
 //! `CommandRunner` implementation on the core.
 
-use crate::{Core, Schedule, lock_mutex, lock_rw, permissions, schedules};
+use crate::{Core, Schedule, ToolApproval, approvals, lock_mutex, lock_rw, permissions, schedules};
 use serde::Serialize;
 use serde_json::{Value, json};
 use wor_command::{
@@ -83,6 +83,11 @@ fn builtin_specs() -> Vec<CommandSpec> {
             "permission",
             "permission <list|show|set|reset> ...",
             "Inspect or change the per-session permission preset (read_only, workspace_write, full_access)",
+        ),
+        CommandSpec::new(
+            "approvals",
+            "approvals <list|mode|allow|deny> ...",
+            "Tool-level approvals: set session mode auto/ask and allow or deny pending mutating tool calls",
         ),
         CommandSpec::new("whoami", "whoami", "Show the current principal"),
     ]
@@ -197,6 +202,29 @@ impl CommandRunner for Core {
             if let Err(reason) = self.check_permission_preset(session, capability.as_str()) {
                 return CommandResponse::err(format!("permission denied: {reason}"));
             }
+            // Tool-level approval gate: in `ask` mode mutating tools are held
+            // as pending requests until `approvals allow <id>` runs them.
+            if self.approval_mode(session) == "ask"
+                && approvals::requires_approval(capability.as_str())
+                && let Ok(input) = parse_input(&command.args[1..])
+            {
+                let request = self.request_approval(
+                    session,
+                    capability.as_str(),
+                    input,
+                    Some(ctx.principal.name.clone()),
+                );
+                return CommandResponse::err_data(
+                    format!(
+                        "approval required: request {} for {} — use 'approvals allow {}' or 'approvals deny {}'",
+                        request.id,
+                        capability.as_str(),
+                        request.id,
+                        request.id
+                    ),
+                    json!({"approval": request, "status": "pending"}),
+                );
+            }
         }
         match command.name.as_str() {
             "help" => self.cmd_help(command),
@@ -218,6 +246,7 @@ impl CommandRunner for Core {
             "memory" => self.cmd_memory(ctx, command),
             "schedule" => self.cmd_schedules(ctx, command),
             "permission" => self.cmd_permission(ctx, command),
+            "approvals" => self.cmd_approvals(ctx, command),
             "whoami" => self.cmd_whoami(ctx),
             other => {
                 let extensions = lock_rw(&self.inner.extensions).clone();
@@ -1281,6 +1310,177 @@ impl Core {
             }
             other => CommandResponse::err(format!(
                 "unknown permission action '{other}'. usage: permission <list|show|set|reset> ..."
+            )),
+        }
+    }
+
+    fn cmd_approvals(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        let sub = command.arg(0).unwrap_or("list");
+        let session_of = |command: &Command| -> String {
+            command
+                .flag("session")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default")
+                .to_string()
+        };
+        match sub {
+            "list" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let filter = command
+                    .flag("session")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let mut list: Vec<ToolApproval> = self
+                    .approvals()
+                    .into_iter()
+                    .filter(|item| filter.is_none_or(|session| item.session == session))
+                    .collect();
+                list.sort_by(|a, b| {
+                    let rank = |status: &str| if status == "pending" { 0 } else { 1 };
+                    rank(&a.status)
+                        .cmp(&rank(&b.status))
+                        .then_with(|| b.created_at_ms.cmp(&a.created_at_ms))
+                });
+                let text = if list.is_empty() {
+                    "no approval requests".to_string()
+                } else {
+                    let mut text = format!(
+                        "{:<10} {:<16} {:<14} {:<20} {}",
+                        "STATUS", "ID", "SESSION", "CAPABILITY", "INPUT"
+                    );
+                    for item in &list {
+                        text.push_str(&format!(
+                            "\n{:<10} {:<16} {:<14} {:<20} {}",
+                            item.status, item.id, item.session, item.capability, item.input
+                        ));
+                        if let Some(output) = &item.result_output {
+                            let first = output.lines().next().unwrap_or("");
+                            text.push_str(&format!("\n           result: {first}"));
+                        }
+                    }
+                    text
+                };
+                CommandResponse::ok_data(text, to_value(&list))
+            }
+            "mode" => {
+                let session = session_of(command);
+                if let Some(raw) = command.arg(1) {
+                    if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                        return resp;
+                    }
+                    match self.set_approval_mode(&session, raw) {
+                        Ok(mode) => CommandResponse::ok_data(
+                            format!("session '{session}' approval mode: {mode}"),
+                            json!({
+                                "session": session,
+                                "mode": mode,
+                                "default_mode": approvals::DEFAULT_MODE,
+                            }),
+                        ),
+                        Err(err) => CommandResponse::err(format!("error: {err}")),
+                    }
+                } else {
+                    if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                        return resp;
+                    }
+                    let mode = self.approval_mode(&session);
+                    CommandResponse::ok_data(
+                        format!("session '{session}' approval mode: {mode}"),
+                        json!({
+                            "session": session,
+                            "mode": mode,
+                            "default_mode": approvals::DEFAULT_MODE,
+                        }),
+                    )
+                }
+            }
+            "allow" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(id) = command.arg(1) else {
+                    return missing_arg("approvals allow <id>");
+                };
+                let Some(request) = self.approvals().into_iter().find(|item| item.id == id) else {
+                    return CommandResponse::err(format!("approval request '{id}' not found"));
+                };
+                if request.status != "pending" {
+                    return CommandResponse::err(format!(
+                        "approval request '{id}' is already {}",
+                        request.status
+                    ));
+                }
+                if let Err(reason) =
+                    self.check_permission_preset(&request.session, &request.capability)
+                {
+                    return CommandResponse::err(format!(
+                        "cannot allow approval '{id}': permission denied: {reason}"
+                    ));
+                }
+                let claimed = match self.allow_approval(id) {
+                    Ok(item) => item,
+                    Err(err) => return CommandResponse::err(format!("error: {err}")),
+                };
+                let capability = match Capability::new(&claimed.capability) {
+                    Ok(capability) => capability,
+                    Err(err) => {
+                        let message = format!("error: invalid capability: {err}");
+                        self.finish_approval(id, false, message.clone());
+                        return CommandResponse::err(message);
+                    }
+                };
+                let task_request = TaskRequest::new(capability, claimed.input.clone());
+                match self.execute_task(task_request, Some("approval".to_string())) {
+                    Ok(task) => {
+                        let ok = task.status == TaskStatus::Succeeded;
+                        let summary = if ok {
+                            render_output(task.output.as_ref())
+                        } else {
+                            format!("task {} {}: {}", task.id, task.status, error_text(&task))
+                        };
+                        let updated = self.finish_approval(id, ok, summary.clone());
+                        if ok {
+                            CommandResponse::ok_data(
+                                summary,
+                                json!({"approval": updated, "task": task, "ok": true}),
+                            )
+                        } else {
+                            CommandResponse::err_data(
+                                summary,
+                                json!({"approval": updated, "task": task, "ok": false}),
+                            )
+                        }
+                    }
+                    Err(err) => {
+                        let message = format!("error: {err}");
+                        let updated = self.finish_approval(id, false, message.clone());
+                        CommandResponse::err_data(
+                            message,
+                            json!({"approval": updated, "ok": false}),
+                        )
+                    }
+                }
+            }
+            "deny" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(id) = command.arg(1) else {
+                    return missing_arg("approvals deny <id>");
+                };
+                match self.deny_approval(id) {
+                    Ok(updated) => CommandResponse::ok_data(
+                        format!("denied approval request '{id}'"),
+                        json!({"approval": updated, "ok": true}),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            other => CommandResponse::err(format!(
+                "unknown approvals action '{other}'. usage: approvals <list|mode|allow|deny> ..."
             )),
         }
     }

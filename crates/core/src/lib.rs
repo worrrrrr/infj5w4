@@ -10,6 +10,7 @@
 //! outside through [`CommandExtension`] and [`Core::context`].
 
 mod api;
+pub mod approvals;
 mod commands;
 mod error;
 mod external;
@@ -40,6 +41,7 @@ use wor_model::{
 use wor_security::{SecurityError, SecurityManager, TokenRecord};
 use wor_storage::Storage;
 
+pub use approvals::ToolApproval;
 pub use error::CoreError;
 pub use external::{ProcessBackend, RemoteBackend};
 pub use schedules::Schedule;
@@ -145,6 +147,8 @@ pub(crate) struct CoreInner {
     pub(crate) schedules: Mutex<Vec<schedules::Schedule>>,
     pub(crate) schedule_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     pub(crate) session_permissions: Mutex<HashMap<String, String>>,
+    pub(crate) approval_modes: Mutex<HashMap<String, String>>,
+    pub(crate) approvals: Mutex<Vec<approvals::ToolApproval>>,
 }
 
 impl CoreInner {
@@ -458,6 +462,18 @@ impl Core {
             .flatten()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
+        let approval_modes: HashMap<String, String> = storage
+            .get_kv("approval_modes")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        let approval_list: Vec<approvals::ToolApproval> = storage
+            .get_kv("approvals")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
 
         let inner = Arc::new(CoreInner {
             config: RwLock::new(config.clone()),
@@ -478,6 +494,8 @@ impl Core {
             schedules: Mutex::new(schedules),
             schedule_worker: Mutex::new(None),
             session_permissions: Mutex::new(session_permissions),
+            approval_modes: Mutex::new(approval_modes),
+            approvals: Mutex::new(approval_list),
         });
         let core = Self { inner };
 
@@ -758,6 +776,145 @@ impl Core {
     pub fn check_permission_preset(&self, session: &str, capability: &str) -> Result<(), String> {
         let preset = self.session_permission(session);
         permissions::check(&preset, capability)
+    }
+
+    /// Approval mode for `session` (`auto` by default; `ask` requires explicit
+    /// allow/deny before mutating tools run).
+    pub fn approval_mode(&self, session: &str) -> String {
+        lock_mutex(&self.inner.approval_modes)
+            .get(session)
+            .cloned()
+            .unwrap_or_else(|| approvals::DEFAULT_MODE.to_string())
+    }
+
+    /// Set the approval mode for `session`. `auto` removes any override.
+    pub fn set_approval_mode(&self, session: &str, mode: &str) -> Result<String, String> {
+        let canonical = approvals::canonical_mode(mode)
+            .ok_or_else(|| format!("unknown approval mode '{mode}' (expected auto or ask)"))?;
+        {
+            let mut guard = lock_mutex(&self.inner.approval_modes);
+            if canonical == approvals::DEFAULT_MODE {
+                guard.remove(session);
+            } else {
+                guard.insert(session.to_string(), canonical.to_string());
+            }
+            if let Ok(raw) = serde_json::to_string(&*guard) {
+                let _ = self.inner.storage.put_kv("approval_modes", &raw);
+            }
+        }
+        Ok(canonical.to_string())
+    }
+
+    /// All approval requests (pending and recently resolved).
+    pub fn approvals(&self) -> Vec<approvals::ToolApproval> {
+        lock_mutex(&self.inner.approvals).clone()
+    }
+
+    /// Pending approval requests in creation order.
+    pub fn pending_approvals(&self) -> Vec<approvals::ToolApproval> {
+        lock_mutex(&self.inner.approvals)
+            .iter()
+            .filter(|item| item.status == "pending")
+            .cloned()
+            .collect()
+    }
+
+    fn persist_approvals(&self, list: &[approvals::ToolApproval]) {
+        if let Ok(raw) = serde_json::to_string(list) {
+            let _ = self.inner.storage.put_kv("approvals", &raw);
+        }
+    }
+
+    /// Record a pending approval request for a mutating tool call.
+    pub fn request_approval(
+        &self,
+        session: &str,
+        capability: &str,
+        input: Value,
+        requested_by: Option<String>,
+    ) -> approvals::ToolApproval {
+        let request = approvals::pending_request(session, capability, input, requested_by);
+        {
+            let mut guard = lock_mutex(&self.inner.approvals);
+            guard.push(request.clone());
+            approvals::prune(&mut guard, 50);
+            self.persist_approvals(&guard);
+        }
+        self.publish_event(
+            EventKind::ApprovalRequested,
+            json!({
+                "id": request.id,
+                "session": request.session,
+                "capability": request.capability,
+                "input": request.input,
+            }),
+        );
+        request
+    }
+
+    fn transition_approval(
+        &self,
+        id: &str,
+        status: &str,
+    ) -> Result<approvals::ToolApproval, String> {
+        let updated = {
+            let mut guard = lock_mutex(&self.inner.approvals);
+            let Some(item) = guard.iter_mut().find(|item| item.id == id) else {
+                return Err(format!("approval request '{id}' not found"));
+            };
+            if item.status != "pending" {
+                return Err(format!(
+                    "approval request '{id}' is already {}",
+                    item.status
+                ));
+            }
+            item.status = status.to_string();
+            item.resolved_at_ms = Some(now_ms());
+            let updated = item.clone();
+            approvals::prune(&mut guard, 50);
+            self.persist_approvals(&guard);
+            updated
+        };
+        Ok(updated)
+    }
+
+    /// Deny a pending approval request.
+    pub fn deny_approval(&self, id: &str) -> Result<approvals::ToolApproval, String> {
+        let updated = self.transition_approval(id, "denied")?;
+        self.publish_event(
+            EventKind::ApprovalResolved,
+            json!({"id": updated.id, "session": updated.session, "status": "denied"}),
+        );
+        Ok(updated)
+    }
+
+    /// Claim a pending approval for execution (marks it `allowed`).
+    pub fn allow_approval(&self, id: &str) -> Result<approvals::ToolApproval, String> {
+        let updated = self.transition_approval(id, "allowed")?;
+        self.publish_event(
+            EventKind::ApprovalResolved,
+            json!({"id": updated.id, "session": updated.session, "status": "allowed"}),
+        );
+        Ok(updated)
+    }
+
+    /// Record the tool result for a claimed approval request.
+    pub fn finish_approval(
+        &self,
+        id: &str,
+        ok: bool,
+        output: String,
+    ) -> Option<approvals::ToolApproval> {
+        let updated = {
+            let mut guard = lock_mutex(&self.inner.approvals);
+            let item = guard.iter_mut().find(|item| item.id == id)?;
+            item.result_ok = Some(ok);
+            item.result_output = Some(output);
+            let updated = item.clone();
+            self.persist_approvals(&guard);
+            updated
+        };
+        Some(updated)
     }
 
     pub fn config_path(&self) -> PathBuf {

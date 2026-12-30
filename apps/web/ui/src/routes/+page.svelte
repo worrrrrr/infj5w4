@@ -45,6 +45,7 @@
 		type TabId,
 		type ThemeId
 	} from '#lib/types.ts';
+	import ApprovalsPanel from '#lib/components/ApprovalsPanel.svelte';
 	import AutomationsPanel from '#lib/components/AutomationsPanel.svelte';
 	import ChatThread from '#lib/components/ChatThread.svelte';
 	import CommandPalette from '#lib/components/CommandPalette.svelte';
@@ -1202,6 +1203,7 @@
 						<TabsTab value="sessions">Sessions</TabsTab>
 						<TabsTab value="files">Files</TabsTab>
 						<TabsTab value="automations">Automations</TabsTab>
+						<TabsTab value="approvals">Approvals</TabsTab>
 						<TabsTab value="terminal">Terminal</TabsTab>
 						<TabsTab value="events">Events</TabsTab>
 					</TabsList>
@@ -1238,6 +1240,10 @@
 
 					<TabsPanel value="automations">
 						<AutomationsPanel onrefresh={() => refreshAll(true)} />
+					</TabsPanel>
+
+					<TabsPanel value="approvals">
+						<ApprovalsPanel session={chatSession} onrefresh={() => refreshAll(true)} />
 					</TabsPanel>
 
 					<TabsPanel value="terminal">

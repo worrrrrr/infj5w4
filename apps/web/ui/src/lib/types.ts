@@ -121,6 +121,19 @@ export type TerminalLine = { id: string; kind: 'cmd' | 'out' | 'err'; text: stri
 
 export type ModelReport = { models?: string[]; default?: string };
 
+export type ApprovalItem = {
+	id: string;
+	session: string;
+	capability: string;
+	input: unknown;
+	requested_by?: string | null;
+	created_at_ms: number;
+	status: 'pending' | 'allowed' | 'denied';
+	resolved_at_ms?: number | null;
+	result_ok?: boolean | null;
+	result_output?: string | null;
+};
+
 export type ScheduleItem = {
 	name: string;
 	command: string;

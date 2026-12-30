@@ -844,3 +844,49 @@ fn session_permission_preset_blocks_agent_tool_execution() {
     assert!(math.ok, "{}", math.output);
     assert!(math.output.contains("succeeded: 4"), "{}", math.output);
 }
+
+#[test]
+fn tool_approvals_block_agent_steps_until_allowed() {
+    let (core, _agent, _dir) = setup();
+    core.set_approval_mode("appr-agent", "ask").unwrap();
+
+    let ask = run_line(&core, "ask run echo agent-approved --session=appr-agent");
+    assert!(!ask.ok, "{}", ask.output);
+    assert!(ask.output.contains("approval required"), "{}", ask.output);
+    let pending = core.pending_approvals();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].session, "appr-agent");
+    assert_eq!(pending[0].capability, "shell.exec");
+    let allowed = run_line(&core, &format!("approvals allow {}", pending[0].id));
+    assert!(allowed.ok, "{}", allowed.output);
+    assert!(
+        allowed.output.contains("agent-approved"),
+        "{}",
+        allowed.output
+    );
+
+    // Plan approval also stops at the tool approval gate.
+    let plan = run_line(&core, "plan run echo plan-approval --session=appr-agent");
+    assert!(plan.ok, "{}", plan.output);
+    let approve = run_line(&core, "approve --session=appr-agent");
+    assert!(!approve.ok, "{}", approve.output);
+    assert!(
+        approve.output.contains("approval required"),
+        "{}",
+        approve.output
+    );
+    let pending = core.pending_approvals();
+    assert_eq!(pending.len(), 1);
+    let allowed = run_line(&core, &format!("approvals allow {}", pending[0].id));
+    assert!(allowed.ok, "{}", allowed.output);
+    assert!(
+        allowed.output.contains("plan-approval"),
+        "{}",
+        allowed.output
+    );
+
+    // Read-only tools still execute without approval.
+    let math = run_line(&core, "ask calculate 2+2 --session=appr-agent");
+    assert!(math.ok, "{}", math.output);
+    assert!(math.output.contains("succeeded: 4"), "{}", math.output);
+}

@@ -310,6 +310,94 @@ async function main() {
       permShellAllowed.output.slice(0, 80)
     );
 
+    // Tool-level approvals: Ask mode holds mutating tools until allow/deny.
+    const apprDefault = await command('approvals mode --session=verify-appr');
+    check(
+      'approvals mode defaults to auto',
+      apprDefault.ok && apprDefault.data?.mode === 'auto',
+      apprDefault.output
+    );
+    const apprAsk = await command('approvals mode ask --session=verify-appr');
+    check(
+      'approvals mode switches session to ask',
+      apprAsk.ok && apprAsk.data?.mode === 'ask',
+      apprAsk.output
+    );
+    const apprMath = await command('run math.evaluate expression=2+2 --session=verify-appr');
+    check(
+      'ask mode does not gate non-mutating math.evaluate',
+      apprMath.ok && apprMath.output === '4',
+      apprMath.output
+    );
+    const apprPending = await command(
+      'run shell.exec command="echo approved-check" --session=verify-appr'
+    );
+    check(
+      'ask mode holds shell.exec as a pending approval request',
+      !apprPending.ok &&
+        /approval required/.test(apprPending.output) &&
+        apprPending.data?.approval?.status === 'pending' &&
+        apprPending.data?.approval?.capability === 'shell.exec' &&
+        String(apprPending.data?.approval?.id).startsWith('apr-'),
+      apprPending.output
+    );
+    const apprId = apprPending.data?.approval?.id;
+    const apprList = await command('approvals list --session=verify-appr');
+    check(
+      'approvals list shows the pending request',
+      apprList.ok &&
+        apprList.data?.some((item) => item.id === apprId && item.status === 'pending'),
+      apprList.output
+    );
+    const apprAllowed = await command(`approvals allow ${apprId}`);
+    check(
+      'approvals allow executes the held tool and records output',
+      apprAllowed.ok &&
+        apprAllowed.output.includes('approved-check') &&
+        apprAllowed.data?.approval?.status === 'allowed' &&
+        apprAllowed.data?.approval?.result_ok === true,
+      apprAllowed.output.slice(0, 120)
+    );
+    const apprDenyInput = JSON.stringify({
+      path: 'approval-denied.txt',
+      content: 'should not be written',
+      root: dataDir
+    });
+    const apprDenyPending = await command(
+      `run files.write ${apprDenyInput} --session=verify-appr`
+    );
+    check(
+      'ask mode holds files.write as a pending approval request',
+      !apprDenyPending.ok &&
+        apprDenyPending.data?.approval?.capability === 'files.write' &&
+        apprDenyPending.data?.approval?.status === 'pending',
+      apprDenyPending.output
+    );
+    const apprDenyId = apprDenyPending.data?.approval?.id;
+    const apprDenied = await command(`approvals deny ${apprDenyId}`);
+    check(
+      'approvals deny marks the request denied',
+      apprDenied.ok && apprDenied.data?.approval?.status === 'denied',
+      apprDenied.output
+    );
+    const apprDeniedAllow = await command(`approvals allow ${apprDenyId}`);
+    check(
+      'denied approvals cannot be allowed later',
+      !apprDeniedAllow.ok && /already denied/.test(apprDeniedAllow.output),
+      apprDeniedAllow.output
+    );
+    check(
+      'denied files.write never touched the workspace',
+      existsSync(join(dataDir, 'approval-denied.txt')) === false,
+      'file absent'
+    );
+    const apprAuto = await command('approvals mode auto --session=verify-appr');
+    check(
+      'approvals mode returns to auto',
+      apprAuto.ok && apprAuto.data?.mode === 'auto',
+      apprAuto.output
+    );
+
     // Automations / schedules: persisted commands triggered by the core ticker.
     const schedulesEmpty = await command('schedule list');
     check(

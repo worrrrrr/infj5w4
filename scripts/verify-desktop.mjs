@@ -383,6 +383,44 @@ async function runUiTests(desktopUrl) {
     );
     check('headless UI: Workspace Write allows Terminal shell.exec again', allowed === true);
 
+    // 2c. Tool-level approvals: Ask mode holds shell.exec; Approvals tab allows it.
+    await clickByText('.context-panel', '[role="tab"]', 'Approvals');
+    await waitFor(`Boolean(document.querySelector('.approval-modes'))`, 'Approvals tab');
+    await clickByText('.approval-modes', 'button', 'Ask before tools');
+    await waitFor(
+      `Array.from(document.querySelectorAll('.approval-modes button')).some((b) => b.textContent.includes('Ask') && b.getAttribute('aria-pressed') === 'true')`,
+      'approval mode ask'
+    );
+    await clickByText('.context-panel', '[role="tab"]', 'Terminal');
+    await waitFor(`Boolean(document.querySelector('[aria-label="Terminal command"]'))`, 'Terminal tab');
+    await fill('[aria-label="Terminal command"]', 'echo approval-ui');
+    await sleep(150);
+    await clickByText('.terminal-form', 'button', 'Run');
+    const held = await waitFor(
+      `document.querySelector('.terminal-output')?.innerText.includes('approval required')`,
+      'terminal approval required'
+    );
+    check('headless UI: Ask mode holds Terminal shell.exec for approval', held === true);
+    await clickByText('.context-panel', '[role="tab"]', 'Approvals');
+    await waitFor(`Boolean(document.querySelector('.approval-item.pending .approval-allow'))`, 'pending approval card');
+    const pendingInfo = await evaluate(
+      `document.querySelector('.approval-item.pending')?.innerText || ''`
+    );
+    await click('.approval-item.pending .approval-allow');
+    const approvedUi = await waitFor(
+      `(() => {
+        const history = document.querySelector('[aria-label="Recent approvals"]')?.innerText || '';
+        const pending = document.querySelectorAll('.approval-item.pending').length;
+        return history.includes('allowed') && history.includes('approval-ui') && pending === 0;
+      })()`,
+      'approval allow result'
+    );
+    check(
+      'headless UI: Approvals tab allows the held tool and shows its output',
+      approvedUi === true && pendingInfo.includes('shell.exec') && pendingInfo.includes('approval-ui'),
+      pendingInfo.split('\n')[0] || ''
+    );
+
     // 3. Automations tab: add a 1s recurring schedule, wait for ticker output, remove it.
     await clickByText('.context-panel', '[role="tab"]', 'Automations');
     await waitFor(`Boolean(document.querySelector('[aria-label="Automation name"]'))`, 'Automations tab');

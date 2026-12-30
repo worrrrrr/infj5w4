@@ -415,6 +415,30 @@ impl AgentRuntime {
                 });
                 continue;
             }
+            // Tool-level approval gate: in `ask` mode mutating agent steps
+            // become pending requests instead of executing immediately.
+            if core.approval_mode(session) == "ask"
+                && wor_core::approvals::requires_approval(&step.capability)
+            {
+                let request = core.request_approval(
+                    session,
+                    &step.capability,
+                    step.input.clone(),
+                    Some("agent".to_string()),
+                );
+                results.push(StepResult {
+                    step: step.clone(),
+                    task_id: None,
+                    status: None,
+                    output: None,
+                    error: Some(format!(
+                        "approval required: request {} (use 'approvals allow {}' or 'approvals deny {}')",
+                        request.id, request.id, request.id
+                    )),
+                    ok: false,
+                });
+                continue;
+            }
             let capability = match Capability::new(&step.capability) {
                 Ok(capability) => capability,
                 Err(err) => {
