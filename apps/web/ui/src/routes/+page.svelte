@@ -684,14 +684,34 @@
 		}
 	}
 
-	function submitChat(): void {
-		const goal = chatInput.trim();
-		if (!goal) return;
+	async function submitChat(): Promise<void> {
+		const input = chatInput.trim();
+		if (!input) return;
 		const attachments = chatAttachments;
 		const images = imageAttachmentUrls(attachments);
 		if (images.length > 0 && chatMode !== 'chat') {
 			chatError = 'แนบรูปภาพได้เฉพาะโหมด Chat (vision) — เปลี่ยน Mode เป็น Chat ก่อน';
 			return;
+		}
+		let goal = input;
+		const slash = input.match(/^\/([a-z][a-z0-9_-]{0,31})(?:\s+([\s\S]*))?$/);
+		if (slash) {
+			const name = slash[1];
+			const templateArgs = (slash[2] ?? '').trim();
+			try {
+				const response = await executeCommand(
+					`prompt render ${quoteArg(name)} --args=${quoteArg(templateArgs)}`
+				);
+				const data = response.data as { text?: string } | null;
+				if (!response.ok || !data || typeof data.text !== 'string' || !data.text.trim()) {
+					chatError = response.output || `unknown prompt template '/${name}'`;
+					return;
+				}
+				goal = data.text;
+			} catch (err) {
+				chatError = errorText(err);
+				return;
+			}
 		}
 		chatInput = '';
 		chatAttachments = [];

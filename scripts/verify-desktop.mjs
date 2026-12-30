@@ -1847,6 +1847,62 @@ async function runUiTests(desktopUrl, mcpUrl) {
       String(updateUi || '').slice(0, 90)
     );
 
+    // 4f. Prompt templates / slash commands: create a template in Settings,
+    // then expand `/summarize item one` in the Workspace chat composer.
+    await fill('[aria-label="Prompt name"]', 'summarize');
+    await fill('[aria-label="Prompt title"]', 'Summarize 3 bullets');
+    await fill('[aria-label="Prompt body"]', 'Summarize this in 3 bullets:\n{args}');
+    await sleep(120);
+    await click('[aria-label="Save prompt template"]');
+    const promptTemplateUi = await waitFor(
+      `(() => {
+        const item = Array.from(document.querySelectorAll('.prompt-template-item')).find((node) =>
+          node.innerText.includes('/summarize')
+        );
+        const notice = document.querySelector('.prompt-notice')?.innerText || '';
+        return item && item.innerText.includes('Summarize 3 bullets') && notice.includes('saved prompt template')
+          ? { item: item.innerText.slice(0, 120), notice: notice.slice(0, 80) }
+          : false;
+      })()`,
+      'prompt template saved in Settings',
+      15000
+    );
+    check(
+      'headless UI: Settings page creates and lists a prompt template',
+      Boolean(promptTemplateUi && String(promptTemplateUi.item).includes('/summarize')),
+      String(promptTemplateUi?.notice || '')
+    );
+    await clickByText('.rail', '[role="tab"]', 'Workspace');
+    await waitFor(`Boolean(document.querySelector('#workspace-input'))`, 'Workspace tab for slash command');
+    await setSelect('select[aria-label="Mode"]', 'chat');
+    await waitFor(
+      `document.querySelector('select[aria-label="Mode"]')?.value === 'chat' &&
+       document.querySelector('select[aria-label="Model"]')?.value === 'ui-verify-model'`,
+      'chat mode with ui-verify-model for slash command',
+      15000
+    );
+    await sendChat('/summarize item one');
+    const slashReplyUi = await waitFor(
+      `(() => {
+        const rows = document.querySelectorAll('.chat-row.assistant');
+        const row = rows[rows.length - 1];
+        if (!row) return false;
+        const text = row.querySelector('.chat-text')?.textContent || '';
+        return text.includes('mock-ui-reply:') &&
+          text.includes('Summarize this in 3 bullets:') &&
+          text.includes('item one')
+          ? text.slice(0, 160)
+          : false;
+      })()`,
+      'slash command expanded into chat reply',
+      15000
+    );
+    check(
+      'headless UI: Workspace composer expands /summarize into the prompt template before sending',
+      Boolean(slashReplyUi && String(slashReplyUi).includes('item one')),
+      String(slashReplyUi || '').replace(/\s+/g, ' ').slice(0, 100)
+    );
+
     // 5. Reading tab computes the combined 4-system reading.
     await clickByText('.rail', '[role="tab"]', 'Reading');
     await waitFor(`Boolean(document.querySelector('.reading-form'))`, 'Reading tab');

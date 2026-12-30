@@ -2109,6 +2109,76 @@ async function main() {
       oauthAfterLogout.output.slice(0, 100)
     );
 
+    // Prompt template library / custom slash commands.
+    const promptEmpty = await command('prompt list');
+    const promptSetReview = await command(
+      'prompt set review "Review this diff for bugs:\\n{args}" --title="Code review" --description="Bug-focused review" --tags="code,review"'
+    );
+    const promptList = await command('prompt list');
+    const promptShow = await command('prompt show review');
+    check(
+      'prompt set stores a template with title/description/tags and prompt list/show expose it',
+      promptEmpty.ok &&
+        promptEmpty.data?.length === 0 &&
+        promptSetReview.ok &&
+        promptSetReview.data?.name === 'review' &&
+        promptSetReview.data?.title === 'Code review' &&
+        promptSetReview.data?.description === 'Bug-focused review' &&
+        promptSetReview.data?.tags?.join(',') === 'code,review' &&
+        promptSetReview.data?.body === 'Review this diff for bugs:\n{args}' &&
+        promptList.ok &&
+        promptList.data?.length === 1 &&
+        promptList.output.includes('review') &&
+        promptList.output.includes('Code review') &&
+        promptShow.ok &&
+        promptShow.data?.body === 'Review this diff for bugs:\n{args}',
+      promptSetReview.output
+    );
+    const promptRender = await command('prompt render review "changed line"');
+    const promptRenderFlag = await command('prompt render review --args="flagged args"');
+    const promptSetExplain = await command('prompt set explain "Explain this code" --tags=code');
+    const promptExplain = await command('prompt render explain "fn main() {}"');
+    const promptExplainNoArgs = await command('prompt render explain');
+    check(
+      'prompt render expands {args} and appends arguments when a template has no placeholder',
+      promptRender.ok &&
+        promptRender.output === 'Review this diff for bugs:\nchanged line' &&
+        promptRender.data?.args === 'changed line' &&
+        promptRenderFlag.ok &&
+        promptRenderFlag.output === 'Review this diff for bugs:\nflagged args' &&
+        promptSetExplain.ok &&
+        promptExplain.ok &&
+        promptExplain.output === 'Explain this code\n\nfn main() {}' &&
+        promptExplainNoArgs.ok &&
+        promptExplainNoArgs.output === 'Explain this code',
+      promptRender.output.split('\n').join(' | ')
+    );
+    const promptUpdated = await command('prompt set review "Line review:\\n{{args}}"');
+    const promptMissing = await command('prompt render missing arg');
+    const promptBadName = await command('prompt set Bad\\ Name hello');
+    const promptRemoved = await command('prompt remove explain');
+    const promptAfterRemove = await command('prompt render explain');
+    check(
+      'prompt set preserves metadata on update and validation/remove paths work',
+      promptUpdated.ok &&
+        promptUpdated.data?.title === 'Code review' &&
+        promptUpdated.data?.tags?.join(',') === 'code,review' &&
+        promptUpdated.data?.body === 'Line review:\n{{args}}' &&
+        !promptMissing.ok &&
+        /prompt template 'missing' not found/.test(promptMissing.output) &&
+        !promptBadName.ok &&
+        /invalid prompt template name/.test(promptBadName.output) &&
+        promptRemoved.ok &&
+        !promptAfterRemove.ok,
+      promptUpdated.output
+    );
+    const promptUpdatedRender = await command('prompt render review "double braces"');
+    check(
+      'prompt render supports {{args}} placeholders after an update',
+      promptUpdatedRender.ok && promptUpdatedRender.output === 'Line review:\ndouble braces',
+      promptUpdatedRender.output.split('\n').join(' | ')
+    );
+
     // Real-time collaboration: SSE presence, shared draft and command fan-out.
     const collabRoom = 'room-verify';
     const sseA = await openSse(

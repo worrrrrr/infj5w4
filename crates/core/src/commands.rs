@@ -125,6 +125,11 @@ fn builtin_specs() -> Vec<CommandSpec> {
             "Manage command-alias plugins, search a remote registry and install manifests with sha256 verification",
         ),
         CommandSpec::new(
+            "prompt",
+            "prompt <list|show|set|remove|render> ...",
+            "Manage persisted prompt templates / custom slash commands and render {args} placeholders",
+        ),
+        CommandSpec::new(
             "session",
             "session <export|import> ...",
             "Export a session as JSON or import a session JSON (with --session and --replace)",
@@ -303,6 +308,7 @@ impl CommandRunner for Core {
             "update" => self.cmd_update(ctx, command),
             "skills" => self.cmd_skills(ctx, command),
             "plugin" => self.cmd_plugin(ctx, command),
+            "prompt" => self.cmd_prompt(ctx, command),
             "session" => self.cmd_session(ctx, command),
             "settings" => self.cmd_settings(ctx, command),
             "mcp" => self.cmd_mcp(ctx, command),
@@ -2052,6 +2058,133 @@ impl Core {
             }
             other => CommandResponse::err(format!(
                 "unknown plugin action '{other}'. usage: plugin <list|show|search|enable|disable|install|remove> ..."
+            )),
+        }
+    }
+
+    fn cmd_prompt(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        let sub = command.arg(0).unwrap_or("list");
+        match sub {
+            "list" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let list = self.prompt_templates();
+                let text = if list.is_empty() {
+                    "no prompt templates".to_string()
+                } else {
+                    let mut text = format!(
+                        "{:<18} {:<24} {:<20} {}",
+                        "NAME", "TITLE", "TAGS", "UPDATED"
+                    );
+                    for item in &list {
+                        text.push_str(&format!(
+                            "\n{:<18} {:<24} {:<20} {}",
+                            item.name,
+                            if item.title.is_empty() {
+                                "-"
+                            } else {
+                                &item.title
+                            },
+                            if item.tags.is_empty() {
+                                "-".to_string()
+                            } else {
+                                item.tags.join(",")
+                            },
+                            format_ts(item.updated_at_ms)
+                        ));
+                    }
+                    text
+                };
+                CommandResponse::ok_data(text, to_value(&list))
+            }
+            "show" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg("prompt show <name>");
+                };
+                match self.prompt_template(name) {
+                    Some(template) => {
+                        CommandResponse::ok_data(template.body.clone(), to_value(&template))
+                    }
+                    None => CommandResponse::err(format!("prompt template '{name}' not found")),
+                }
+            }
+            "set" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg(
+                        "prompt set <name> <body> [--title=] [--description=] [--tags=a,b]",
+                    );
+                };
+                let body = command.args.get(2..).unwrap_or(&[]).join(" ");
+                if body.trim().is_empty() {
+                    return missing_arg("prompt set <name> <body>");
+                }
+                let tags = command.flag("tags").map(|raw| {
+                    raw.split(',')
+                        .map(str::trim)
+                        .filter(|tag| !tag.is_empty())
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                });
+                match self.set_prompt_template(
+                    name,
+                    command.flag("title"),
+                    command.flag("description"),
+                    &body,
+                    tags,
+                ) {
+                    Ok(template) => CommandResponse::ok_data(
+                        format!(
+                            "saved prompt template '{}' ({} chars)",
+                            template.name,
+                            template.body.chars().count()
+                        ),
+                        to_value(&template),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "remove" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg("prompt remove <name>");
+                };
+                match self.remove_prompt_template(name) {
+                    Ok(()) => CommandResponse::ok_data(
+                        format!("removed prompt template '{name}'"),
+                        json!({"name": name, "removed": true}),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "render" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let Some(name) = command.arg(1) else {
+                    return missing_arg("prompt render <name> [args] [--args=text]");
+                };
+                let args = match command.flag("args") {
+                    Some(value) => value.to_string(),
+                    None => command.args.get(2..).unwrap_or(&[]).join(" "),
+                };
+                match self.render_prompt_template(name, &args) {
+                    Ok(rendered) => {
+                        CommandResponse::ok_data(rendered.text.clone(), to_value(&rendered))
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            other => CommandResponse::err(format!(
+                "unknown prompt action '{other}'. usage: prompt <list|show|set|remove|render> ..."
             )),
         }
     }

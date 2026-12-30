@@ -22,6 +22,23 @@
 	let aiError = $state<string | null>(null);
 	let aiNotice = $state<string | null>(null);
 
+	type PromptTemplate = {
+		name: string;
+		title: string;
+		description: string;
+		body: string;
+		tags: string[];
+		created_at_ms: number;
+		updated_at_ms: number;
+	};
+	let promptTemplates = $state<PromptTemplate[]>([]);
+	let promptName = $state('');
+	let promptTitle = $state('');
+	let promptBody = $state('');
+	let promptBusy = $state(false);
+	let promptError = $state<string | null>(null);
+	let promptNotice = $state<string | null>(null);
+
 	let updateManifest = $state('');
 	let updateBusy = $state(false);
 	let updateError = $state<string | null>(null);
@@ -80,6 +97,73 @@
 			}
 		} catch {
 			// Config snapshot is optional on this page.
+		}
+		try {
+			const prompts = await executeCommand('prompt list');
+			if (prompts.ok && Array.isArray(prompts.data)) {
+				promptTemplates = prompts.data as PromptTemplate[];
+			}
+		} catch {
+			// Prompt templates are supplementary on this page.
+		}
+	}
+
+	async function savePromptTemplate(): Promise<void> {
+		const name = promptName.trim();
+		const body = promptBody.trim();
+		if (!name || !body || promptBusy) {
+			if (!name) promptError = 'กรุณาตั้งชื่อ prompt template';
+			else if (!body) promptError = 'กรุณาใส่เนื้อหา prompt template';
+			return;
+		}
+		promptBusy = true;
+		promptError = null;
+		promptNotice = null;
+		try {
+			let line = `prompt set ${quoteArg(name)} ${quoteArg(body)}`;
+			if (promptTitle.trim()) line += ` --title=${quoteArg(promptTitle.trim())}`;
+			const response = await executeCommand(line);
+			if (!response.ok) {
+				promptError = response.output || 'บันทึก prompt template ไม่สำเร็จ';
+				return;
+			}
+			promptNotice = response.output;
+			promptName = '';
+			promptTitle = '';
+			promptBody = '';
+			await loadSettings();
+		} catch (err) {
+			promptError = errorText(err);
+		} finally {
+			promptBusy = false;
+		}
+	}
+
+	function editPromptTemplate(template: PromptTemplate): void {
+		promptError = null;
+		promptNotice = null;
+		promptName = template.name;
+		promptTitle = template.title ?? '';
+		promptBody = template.body;
+	}
+
+	async function removePromptTemplate(name: string): Promise<void> {
+		if (promptBusy) return;
+		promptBusy = true;
+		promptError = null;
+		promptNotice = null;
+		try {
+			const response = await executeCommand(`prompt remove ${quoteArg(name)}`);
+			if (!response.ok) {
+				promptError = response.output || 'ลบ prompt template ไม่สำเร็จ';
+				return;
+			}
+			promptNotice = response.output;
+			await loadSettings();
+		} catch (err) {
+			promptError = errorText(err);
+		} finally {
+			promptBusy = false;
 		}
 	}
 
@@ -258,6 +342,93 @@
 			</button>
 			{#if aiError}<span class="files-error small" role="alert">{aiError}</span>{/if}
 			{#if aiNotice}<span class="muted small">{aiNotice}</span>{/if}
+		</div>
+	</div>
+
+	<div class="card prompt-templates-card">
+		<h2>Prompt templates</h2>
+		<p class="muted small">
+			สร้าง template แล้วเรียกในช่องแชทด้วย <code>/name args</code> — รองรับ <code>{'{args}'}</code> หรือ
+			<code>{'{{args}}'}</code> ในเนื้อหา (ถ้าไม่มี placeholder จะต่อ args ต่อท้าย)
+		</p>
+		{#if promptTemplates.length === 0}
+			<p class="muted small">ยังไม่มี prompt template</p>
+		{:else}
+			<div class="prompt-template-list" aria-label="Prompt templates">
+				{#each promptTemplates as item (item.name)}
+					<div class="prompt-template-item">
+						<div class="subagent-top">
+							<span class="subagent-goal mono">/{item.name}</span>
+							{#if item.title}<span class="badge">{item.title}</span>{/if}
+							{#if item.tags.length > 0}<span class="muted small">{item.tags.join(', ')}</span>{/if}
+						</div>
+						<div class="subagent-meta">{item.body.slice(0, 140)}</div>
+						<div class="panel-row" style="margin-top: 5px">
+							<button
+								type="button"
+								class="panel-btn prompt-edit"
+								aria-label={`Edit prompt ${item.name}`}
+								onclick={() => editPromptTemplate(item)}
+							>
+								Edit
+							</button>
+							<button
+								type="button"
+								class="panel-btn danger prompt-delete"
+								disabled={promptBusy}
+								aria-label={`Delete prompt ${item.name}`}
+								onclick={() => void removePromptTemplate(item.name)}
+							>
+								Delete
+							</button>
+						</div>
+					</div>
+				{/each}
+			</div>
+		{/if}
+		<div class="settings-grid" style="margin-top: 10px">
+			<label class="settings-field">
+				<span>Name (lowercase, digits, _ or -)</span>
+				<input
+					type="text"
+					class="mono"
+					bind:value={promptName}
+					aria-label="Prompt name"
+					placeholder="summarize"
+				/>
+			</label>
+			<label class="settings-field">
+				<span>Title (optional)</span>
+				<input
+					type="text"
+					bind:value={promptTitle}
+					aria-label="Prompt title"
+					placeholder="Summarize in 3 bullets"
+				/>
+			</label>
+		</div>
+		<label class="settings-field" style="margin-top: 6px">
+			<span>Body</span>
+			<textarea
+				class="settings-textarea"
+				rows="4"
+				bind:value={promptBody}
+				aria-label="Prompt body"
+				placeholder={'Summarize the following in 3 bullets:\n{args}'}
+			></textarea>
+		</label>
+		<div class="row" style="margin-top: 8px">
+			<button
+				type="button"
+				class="primary"
+				disabled={promptBusy}
+				aria-label="Save prompt template"
+				onclick={() => void savePromptTemplate()}
+			>
+				{promptBusy ? 'Saving…' : 'บันทึก prompt template'}
+			</button>
+			{#if promptError}<span class="files-error small" role="alert">{promptError}</span>{/if}
+			{#if promptNotice}<span class="muted small prompt-notice">{promptNotice}</span>{/if}
 		</div>
 	</div>
 

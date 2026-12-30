@@ -20,6 +20,7 @@ pub mod marketplace;
 pub mod mcp;
 pub mod permissions;
 pub mod plugins;
+pub mod prompts;
 mod schedules;
 pub mod skills;
 mod tasks;
@@ -1260,6 +1261,106 @@ impl Core {
     pub fn plugins(&self, root: Option<&str>) -> Vec<plugins::PluginInfo> {
         let state = lock_mutex(&self.inner.plugins_state).clone();
         plugins::discover(&self.inner.data_dir, root, &state)
+    }
+
+    /// Persisted prompt templates sorted by name.
+    pub fn prompt_templates(&self) -> Vec<prompts::PromptTemplate> {
+        prompts::load(self)
+    }
+
+    pub fn prompt_template(&self, name: &str) -> Option<prompts::PromptTemplate> {
+        prompts::load(self)
+            .into_iter()
+            .find(|item| item.name == name.trim())
+    }
+
+    /// Create or update a prompt template. Omitted metadata (`None`) keeps the
+    /// existing value on update and defaults to empty on create.
+    pub fn set_prompt_template(
+        &self,
+        name: &str,
+        title: Option<&str>,
+        description: Option<&str>,
+        body: &str,
+        tags: Option<Vec<String>>,
+    ) -> Result<prompts::PromptTemplate, String> {
+        let name = name.trim();
+        prompts::validate_name(name)?;
+        let mut list = prompts::load(self);
+        let existing = list.iter().find(|item| item.name == name).cloned();
+        let title = title
+            .map(|value| value.trim().to_string())
+            .or_else(|| existing.as_ref().map(|item| item.title.clone()))
+            .unwrap_or_default();
+        let description = description
+            .map(|value| value.trim().to_string())
+            .or_else(|| existing.as_ref().map(|item| item.description.clone()))
+            .unwrap_or_default();
+        let tags = tags
+            .map(|values| {
+                let mut seen = Vec::new();
+                for value in values {
+                    let tag = value.trim().to_lowercase();
+                    if !tag.is_empty() && !seen.contains(&tag) {
+                        seen.push(tag);
+                    }
+                }
+                seen
+            })
+            .or_else(|| existing.as_ref().map(|item| item.tags.clone()))
+            .unwrap_or_default();
+        let body = body.trim();
+        prompts::validate_fields(name, &title, &description, body, &tags)?;
+        let now = wor_model::now_ms();
+        let template = prompts::PromptTemplate {
+            name: name.to_string(),
+            title,
+            description,
+            body: body.to_string(),
+            tags,
+            created_at_ms: existing
+                .as_ref()
+                .map(|item| item.created_at_ms)
+                .unwrap_or(now),
+            updated_at_ms: now,
+        };
+        list.retain(|item| item.name != name);
+        list.push(template.clone());
+        prompts::save(self, list);
+        Ok(template)
+    }
+
+    pub fn remove_prompt_template(&self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        let mut list = prompts::load(self);
+        let before = list.len();
+        list.retain(|item| item.name != name);
+        if list.len() == before {
+            return Err(format!("prompt template '{name}' not found"));
+        }
+        prompts::save(self, list);
+        Ok(())
+    }
+
+    /// Render a prompt template with `args` (placeholder expansion or append).
+    pub fn render_prompt_template(
+        &self,
+        name: &str,
+        args: &str,
+    ) -> Result<prompts::PromptRender, String> {
+        let name = name.trim();
+        let template = self
+            .prompt_template(name)
+            .ok_or_else(|| format!("prompt template '{name}' not found"))?;
+        let args = args.trim().to_string();
+        let text = prompts::expand(&template.body, &args);
+        Ok(prompts::PromptRender {
+            name: template.name,
+            title: template.title,
+            args,
+            chars: text.chars().count(),
+            text,
+        })
     }
 
     /// Search a remote plugin registry, marking already-installed plugins.

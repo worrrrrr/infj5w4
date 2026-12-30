@@ -3221,3 +3221,130 @@ fn plugin_marketplace_search_and_registry_install() {
     server.join().unwrap();
     core.shutdown().unwrap();
 }
+
+#[test]
+fn prompt_templates_crud_render_and_persist() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+
+    let empty = core.execute_line(&ctx, "prompt list");
+    assert!(empty.ok, "{}", empty.output);
+    assert_eq!(empty.data.as_array().unwrap().len(), 0);
+
+    let created = core.execute_line(
+        &ctx,
+        "prompt set summarize \"Summarize in 3 bullets:\\n{args}\" --title=\"Summarize\" --description=\"3 bullet summary\" --tags=\"writing,summary\"",
+    );
+    assert!(created.ok, "{}", created.output);
+    assert_eq!(created.data["name"], "summarize");
+    assert_eq!(created.data["title"], "Summarize");
+    assert_eq!(created.data["description"], "3 bullet summary");
+    assert_eq!(created.data["body"], "Summarize in 3 bullets:\n{args}");
+    assert_eq!(
+        created.data["tags"],
+        serde_json::json!(["writing", "summary"])
+    );
+    assert!(
+        created.output.contains("saved prompt template 'summarize'"),
+        "{}",
+        created.output
+    );
+
+    let bad_name = core.execute_line(&ctx, "prompt set Bad\\ Name hello");
+    assert!(!bad_name.ok);
+    assert!(
+        bad_name.output.contains("invalid prompt template name"),
+        "{}",
+        bad_name.output
+    );
+    let empty_body = core.execute_line(&ctx, "prompt set empty");
+    assert!(!empty_body.ok);
+    assert!(
+        empty_body.output.contains("missing argument"),
+        "{}",
+        empty_body.output
+    );
+    let too_long = core.execute_line(&ctx, &format!("prompt set long {}", "x".repeat(8001)));
+    assert!(!too_long.ok);
+    assert!(too_long.output.contains("too long"), "{}", too_long.output);
+
+    let list = core.execute_line(&ctx, "prompt list");
+    assert!(list.ok, "{}", list.output);
+    assert_eq!(list.data.as_array().unwrap().len(), 1);
+    assert!(
+        list.output.contains("summarize") && list.output.contains("Summarize"),
+        "{}",
+        list.output
+    );
+    let show = core.execute_line(&ctx, "prompt show summarize");
+    assert!(show.ok, "{}", show.output);
+    assert_eq!(show.data["body"], "Summarize in 3 bullets:\n{args}");
+
+    let rendered = core.execute_line(&ctx, "prompt render summarize alpha beta");
+    assert!(rendered.ok, "{}", rendered.output);
+    assert_eq!(rendered.output, "Summarize in 3 bullets:\nalpha beta");
+    assert_eq!(rendered.data["text"], "Summarize in 3 bullets:\nalpha beta");
+    assert_eq!(rendered.data["name"], "summarize");
+    assert_eq!(rendered.data["args"], "alpha beta");
+    assert_eq!(
+        rendered.data["chars"],
+        "Summarize in 3 bullets:\nalpha beta".chars().count()
+    );
+    let rendered_flag = core.execute_line(&ctx, "prompt render summarize --args=\"from flag arg\"");
+    assert!(rendered_flag.ok, "{}", rendered_flag.output);
+    assert_eq!(
+        rendered_flag.output,
+        "Summarize in 3 bullets:\nfrom flag arg"
+    );
+    let missing = core.execute_line(&ctx, "prompt render missing arg");
+    assert!(!missing.ok);
+    assert!(
+        missing
+            .output
+            .contains("prompt template 'missing' not found"),
+        "{}",
+        missing.output
+    );
+
+    // Updating body without flags preserves existing metadata.
+    let updated = core.execute_line(&ctx, "prompt set summarize \"Outline {args}\"");
+    assert!(updated.ok, "{}", updated.output);
+    assert_eq!(updated.data["body"], "Outline {args}");
+    assert_eq!(updated.data["title"], "Summarize");
+    assert_eq!(
+        updated.data["tags"],
+        serde_json::json!(["writing", "summary"])
+    );
+
+    // Template without a placeholder appends non-empty args on a new paragraph.
+    let plain = core.execute_line(&ctx, "prompt set explain \"Explain this code\" --tags=code");
+    assert!(plain.ok, "{}", plain.output);
+    let appended = core.execute_line(&ctx, "prompt render explain fn main() {}");
+    assert!(appended.ok, "{}", appended.output);
+    assert_eq!(appended.output, "Explain this code\n\nfn main() {}");
+    let no_args = core.execute_line(&ctx, "prompt render explain");
+    assert_eq!(no_args.output, "Explain this code");
+
+    // Persisted across restart.
+    core.shutdown().unwrap();
+    drop(core);
+    let reopened = Core::bootstrap(test_config(dir.path())).unwrap();
+    reopened.initialize().unwrap();
+    let persisted = reopened.execute_line(&ctx, "prompt list");
+    assert_eq!(persisted.data.as_array().unwrap().len(), 2);
+    let persisted_render = reopened.execute_line(&ctx, "prompt render explain hello");
+    assert_eq!(persisted_render.output, "Explain this code\n\nhello");
+    let removed = reopened.execute_line(&ctx, "prompt remove explain");
+    assert!(removed.ok, "{}", removed.output);
+    assert!(!reopened.execute_line(&ctx, "prompt render explain").ok);
+    let unknown_action = reopened.execute_line(&ctx, "prompt fly");
+    assert!(!unknown_action.ok);
+    assert!(
+        unknown_action.output.contains("unknown prompt action"),
+        "{}",
+        unknown_action.output
+    );
+    reopened.shutdown().unwrap();
+}
