@@ -656,6 +656,68 @@ async function runUiTests(desktopUrl, mcpUrl) {
     );
     check('headless UI: read-aloud control is present and clickable', readAloud === true);
 
+    // 2a2. Voice input: Web Speech API dictation fills the composer.
+    await evaluate(`(() => {
+      const makeResult = (text) => {
+        const items = [{ transcript: text }];
+        items.isFinal = true;
+        return items;
+      };
+      class MockSpeechRecognition {
+        constructor() {
+          this.lang = '';
+          this.continuous = false;
+          this.interimResults = false;
+          this.maxAlternatives = 1;
+          this.onresult = null;
+          this.onerror = null;
+          this.onend = null;
+        }
+        start() {
+          window.__voiceLang = this.lang;
+          window.__voiceStarted = (window.__voiceStarted || 0) + 1;
+          const self = this;
+          setTimeout(() => {
+            self.onresult?.({ results: [makeResult('hello voice WOR')] });
+            self.onend?.();
+          }, 80);
+        }
+        stop() {
+          this.onend?.();
+        }
+        abort() {
+          this.onend?.();
+        }
+      }
+      window.SpeechRecognition = MockSpeechRecognition;
+      window.webkitSpeechRecognition = undefined;
+      return true;
+    })()`);
+    await evaluate(`(() => {
+      const button = document.querySelector('button[aria-label="Voice input"]');
+      if (!button || button.disabled) return false;
+      button.click();
+      return true;
+    })()`);
+    const voiceUi = await waitFor(
+      `(() => {
+        const input = document.querySelector('#workspace-input');
+        const value = input?.value || '';
+        return value.includes('hello voice WOR') && window.__voiceLang === 'th-TH'
+          ? { value, lang: window.__voiceLang, started: window.__voiceStarted || 0 }
+          : false;
+      })()`,
+      'voice dictation fills composer',
+      15000
+    );
+    check(
+      'headless UI: Voice input button dictates speech into the composer (Web Speech API)',
+      Boolean(voiceUi && voiceUi.lang === 'th-TH' && voiceUi.started >= 1),
+      `lang=${voiceUi?.lang} text=${voiceUi?.value}`
+    );
+    await fill('#workspace-input', '');
+    await sleep(100);
+
     // 2a3. Image attachment / vision: attach a PNG, send it in Chat mode.
     await evaluate(`(() => {
       const input = document.querySelector('input[aria-label="Attach files"]');
@@ -791,6 +853,14 @@ async function runUiTests(desktopUrl, mcpUrl) {
     await waitFor(`Boolean(document.querySelector('.approval-item.pending .approval-allow'))`, 'pending approval card');
     const pendingInfo = await evaluate(
       `document.querySelector('.approval-item.pending')?.innerText || ''`
+    );
+    await waitFor(
+      `(() => {
+        const button = document.querySelector('.approval-item.pending .approval-allow');
+        return Boolean(button && !button.disabled);
+      })()`,
+      'pending approval allow button enabled',
+      15000
     );
     await click('.approval-item.pending .approval-allow');
     const approvedUi = await waitFor(

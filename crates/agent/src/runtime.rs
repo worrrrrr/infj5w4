@@ -696,6 +696,25 @@ impl AgentRuntime {
         })
     }
 
+    /// Transcribe an audio file/data URL through the configured
+    /// OpenAI-compatible `/audio/transcriptions` endpoint.
+    pub fn transcribe_audio(
+        &self,
+        input: &str,
+        model: Option<&str>,
+        language: Option<&str>,
+    ) -> Result<crate::llm::Transcription, AgentError> {
+        let core = self.core()?;
+        let config = core.config();
+        if !crate::llm::chat_configured(&config.ai) {
+            return Err(AgentError::Planning(
+                "AI provider is not configured: set ai.base_url, ai.model, ai.api_key_env and ai.enabled=true"
+                    .to_string(),
+            ));
+        }
+        crate::llm::transcribe(&config.ai, input, model, language).map_err(AgentError::Planning)
+    }
+
     /// Generate an image from a prompt using the configured OpenAI-compatible
     /// image endpoint (derived from `ai.base_url`).
     pub fn generate_image(

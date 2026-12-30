@@ -53,6 +53,82 @@
 	let fileInputEl: HTMLInputElement | undefined = $state();
 	let planReturnMode = $state<'build' | 'chat'>('chat');
 
+	type SpeechResultItem = { isFinal?: boolean; 0?: { transcript?: string } };
+	type SpeechEventLike = { results: ArrayLike<SpeechResultItem>; error?: string };
+	type SpeechRecognitionLike = {
+		lang: string;
+		continuous: boolean;
+		interimResults: boolean;
+		maxAlternatives: number;
+		onresult: ((event: SpeechEventLike) => void) | null;
+		onerror: ((event: SpeechEventLike) => void) | null;
+		onend: (() => void) | null;
+		start: () => void;
+		stop: () => void;
+		abort: () => void;
+	};
+	type SpeechCtor = new () => SpeechRecognitionLike;
+
+	let listening = $state(false);
+	let recognition: SpeechRecognitionLike | null = null;
+	let voiceBase = '';
+
+	function speechCtor(): SpeechCtor | null {
+		const scope = window as unknown as {
+			SpeechRecognition?: SpeechCtor;
+			webkitSpeechRecognition?: SpeechCtor;
+		};
+		return scope.SpeechRecognition ?? scope.webkitSpeechRecognition ?? null;
+	}
+
+	function toggleVoice(): void {
+		if (listening) {
+			recognition?.stop();
+			return;
+		}
+		const Ctor = speechCtor();
+		if (!Ctor) {
+			onerror('เบราว์เซอร์นี้ไม่รองรับ speech recognition (ต้องใช้ Web Speech API)');
+			return;
+		}
+		onerror(null);
+		voiceBase = value.trim() ? `${value.replace(/\s+$/, '')} ` : '';
+		try {
+			const rec = new Ctor();
+			recognition = rec;
+			rec.lang = 'th-TH';
+			rec.continuous = false;
+			rec.interimResults = true;
+			rec.maxAlternatives = 1;
+			rec.onresult = (event) => {
+				let finalText = '';
+				let interimText = '';
+				for (let i = 0; i < event.results.length; i += 1) {
+					const item = event.results[i];
+					const transcript = item?.[0]?.transcript ?? '';
+					if (item?.isFinal) finalText += transcript;
+					else interimText += transcript;
+				}
+				value = `${voiceBase}${finalText || interimText}`.trimStart();
+			};
+			rec.onerror = (event) => {
+				listening = false;
+				recognition = null;
+				onerror(`voice input error: ${event?.error ?? 'unknown'}`);
+			};
+			rec.onend = () => {
+				listening = false;
+				recognition = null;
+			};
+			listening = true;
+			rec.start();
+		} catch (err) {
+			listening = false;
+			recognition = null;
+			onerror(errorText(err));
+		}
+	}
+
 	async function onPermissionChange(event: Event): Promise<void> {
 		const select = event.currentTarget as HTMLSelectElement;
 		const value = select.value;
@@ -374,6 +450,21 @@
 				</label>
 			{/if}
 		</div>
+		<button
+			type="button"
+			class="voice-button {listening ? 'listening' : ''}"
+			aria-label="Voice input"
+			aria-pressed={listening}
+			title={listening ? 'หยุดรับเสียง (speech-to-text)' : 'พิมพ์ด้วยเสียง (Web Speech API · th-TH)'}
+			onclick={toggleVoice}
+		>
+			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+				<rect x="9" y="2" width="6" height="12" rx="3" />
+				<path d="M5 10a7 7 0 0 0 14 0" />
+				<line x1="12" y1="17" x2="12" y2="22" />
+				<line x1="8" y1="22" x2="16" y2="22" />
+			</svg>
+		</button>
 		<Button
 			type="submit"
 			class="send-button"

@@ -1641,3 +1641,217 @@ fn team_parallel_scratchpad_and_reviewer_synthesis() {
     );
     server.join().unwrap();
 }
+
+#[test]
+fn voice_transcribe_uploads_multipart_audio_and_validates() {
+    use base64::Engine as _;
+    let (core, _agent, _dir) = setup();
+    let unconfigured = run_line(&core, "voice transcribe clip.wav");
+    assert!(!unconfigured.ok);
+    assert!(
+        unconfigured.output.contains("not configured"),
+        "{}",
+        unconfigured.output
+    );
+
+    let wav_bytes: Vec<u8> = vec![b'R', b'I', b'F', b'F', 0, 0, 0, 0, b'W', b'A', b'V', b'E'];
+    let mp3_bytes: Vec<u8> = vec![0xFF, 0xFB, 0x90, 0x64];
+    let mp3_b64 = base64::engine::general_purpose::STANDARD.encode(&mp3_bytes);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let wav_for_server = wav_bytes.clone();
+    let mp3_for_server = mp3_bytes.clone();
+    let server = thread::spawn(move || {
+        for expected in 0..3usize {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            let mut parts = request_line.split_whitespace();
+            let method = parts.next().unwrap_or("").to_string();
+            let path = parts.next().unwrap_or("").to_string();
+            let mut content_length = 0usize;
+            let mut authorization = String::new();
+            let mut content_type = String::new();
+            loop {
+                let mut header = String::new();
+                if reader.read_line(&mut header).unwrap() == 0 {
+                    break;
+                }
+                let trimmed = header.trim_end();
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = trimmed.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse().unwrap();
+                    } else if name.eq_ignore_ascii_case("authorization") {
+                        authorization = value.trim().to_string();
+                    } else if name.eq_ignore_ascii_case("content-type") {
+                        content_type = value.trim().to_string();
+                    }
+                }
+            }
+            let mut body = vec![0u8; content_length];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(method, "POST");
+            assert_eq!(path, "/v1/audio/transcriptions");
+            assert!(
+                authorization.starts_with("Bearer "),
+                "missing auth: {authorization}"
+            );
+            assert!(
+                content_type.starts_with("multipart/form-data; boundary="),
+                "unexpected content-type: {content_type}"
+            );
+            let body_text = String::from_utf8_lossy(&body).into_owned();
+            let (status, response_body) = match expected {
+                0 => {
+                    assert!(
+                        body_text.contains("name=\"file\"; filename=\"clip.wav\""),
+                        "{body_text}"
+                    );
+                    assert!(body_text.contains("Content-Type: audio/wav"), "{body_text}");
+                    assert!(
+                        body_text.contains("name=\"model\"\r\n\r\nwhisper-test"),
+                        "{body_text}"
+                    );
+                    assert!(
+                        body_text.contains("name=\"language\"\r\n\r\nth"),
+                        "{body_text}"
+                    );
+                    assert!(
+                        body.windows(wav_for_server.len())
+                            .any(|window| window == wav_for_server.as_slice()),
+                        "raw wav bytes missing from multipart body"
+                    );
+                    (
+                        "200 OK",
+                        serde_json::json!({"text": "hello from audio"}).to_string(),
+                    )
+                }
+                1 => {
+                    assert!(
+                        body_text.contains("name=\"file\"; filename=\"audio.mp3\""),
+                        "{body_text}"
+                    );
+                    assert!(
+                        body_text.contains("Content-Type: audio/mpeg"),
+                        "{body_text}"
+                    );
+                    assert!(
+                        body_text.contains("name=\"model\"\r\n\r\nvoice-override"),
+                        "{body_text}"
+                    );
+                    assert!(!body_text.contains("name=\"language\""), "{body_text}");
+                    assert!(
+                        body.windows(mp3_for_server.len())
+                            .any(|window| window == mp3_for_server.as_slice()),
+                        "raw mp3 bytes missing from multipart body"
+                    );
+                    (
+                        "200 OK",
+                        serde_json::json!({"text": "data-url-ok"}).to_string(),
+                    )
+                }
+                _ => {
+                    assert!(body_text.contains("filename=\"fail.wav\""), "{body_text}");
+                    (
+                        "400 Bad Request",
+                        serde_json::json!({"error": {"message": "bad audio format"}}).to_string(),
+                    )
+                }
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                response_body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.flush().unwrap();
+        }
+    });
+    core.set_config_value("ai.base_url", &format!("http://{addr}/v1/chat/completions"))
+        .unwrap();
+    core.set_config_value("ai.model", "whisper-test").unwrap();
+    core.set_config_value("ai.api_key_env", "PATH").unwrap();
+    core.set_config_value("ai.enabled", "true").unwrap();
+
+    assert!(
+        run_line(&core, "voice")
+            .output
+            .contains("usage: voice transcribe")
+    );
+    assert!(
+        run_line(&core, "voice transcribe")
+            .output
+            .contains("missing audio input")
+    );
+    let txt = run_line(&core, "voice transcribe README.md");
+    assert!(
+        !txt.ok && txt.output.contains("unsupported audio type"),
+        "{}",
+        txt.output
+    );
+    let missing = run_line(&core, "voice transcribe no-such-audio.wav");
+    assert!(
+        !missing.ok && missing.output.contains("cannot read audio file"),
+        "{}",
+        missing.output
+    );
+    let bad_url = run_line(&core, "voice transcribe data:audio/wav;base64,");
+    assert!(
+        !bad_url.ok && bad_url.output.contains("invalid audio data URL"),
+        "{}",
+        bad_url.output
+    );
+
+    let audio_dir = tempfile::tempdir().unwrap();
+    let clip = audio_dir.path().join("clip.wav");
+    std::fs::write(&clip, &wav_bytes).unwrap();
+    let clip_arg = clip.display().to_string().replace('\\', "/");
+    let first = core.execute_line(
+        &CommandContext::local(),
+        &format!("voice transcribe {clip_arg} --language=th"),
+    );
+    assert!(first.ok, "{}", first.output);
+    assert_eq!(first.output, "hello from audio");
+    assert_eq!(first.data["text"], "hello from audio");
+    assert_eq!(first.data["model"], "whisper-test");
+    assert_eq!(first.data["language"], "th");
+    assert_eq!(first.data["mime"], "audio/wav");
+    assert_eq!(first.data["filename"], "clip.wav");
+    assert_eq!(first.data["bytes"], wav_bytes.len());
+    assert!(
+        first.data["endpoint"]
+            .as_str()
+            .unwrap()
+            .ends_with("/v1/audio/transcriptions")
+    );
+
+    let second = run_line(
+        &core,
+        &format!("voice transcribe data:audio/mpeg;base64,{mp3_b64} --model=voice-override"),
+    );
+    assert!(second.ok, "{}", second.output);
+    assert_eq!(second.output, "data-url-ok");
+    assert_eq!(second.data["model"], "voice-override");
+    assert_eq!(second.data["mime"], "audio/mpeg");
+    assert_eq!(second.data["filename"], "audio.mp3");
+    assert_eq!(second.data["bytes"], mp3_bytes.len());
+    assert!(second.data.get("language").is_none());
+
+    let fail = audio_dir.path().join("fail.wav");
+    std::fs::write(&fail, &wav_bytes).unwrap();
+    let fail_arg = fail.display().to_string().replace('\\', "/");
+    let failed = run_line(&core, &format!("voice transcribe {fail_arg}"));
+    assert!(!failed.ok);
+    assert!(
+        failed.output.contains("HTTP 400") && failed.output.contains("bad audio format"),
+        "{}",
+        failed.output
+    );
+    server.join().unwrap();
+}

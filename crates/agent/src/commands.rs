@@ -101,6 +101,36 @@ impl AgentCommands {
         }
     }
 
+    fn voice(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        if !ctx.principal.can(Permission::Execute) {
+            return CommandResponse::err(format!(
+                "permission denied: 'voice' requires the 'execute' permission (principal '{}' has role '{}')",
+                ctx.principal.name, ctx.principal.role
+            ));
+        }
+        let sub = command.arg(0).unwrap_or("");
+        if sub != "transcribe" {
+            return CommandResponse::err(
+                "usage: voice transcribe <audio-path|data-url> [--model=id] [--language=code]",
+            );
+        }
+        let input = command.args.get(1..).unwrap_or(&[]).join(" ");
+        if input.trim().is_empty() {
+            return CommandResponse::err(
+                "missing audio input. usage: voice transcribe <audio-path|data-url> [--model=id] [--language=code]",
+            );
+        }
+        match self
+            .runtime
+            .transcribe_audio(&input, command.flag("model"), command.flag("language"))
+        {
+            Ok(transcription) => {
+                CommandResponse::ok_data(transcription.text.clone(), to_value(&transcription))
+            }
+            Err(err) => CommandResponse::err(format!("error: {err}")),
+        }
+    }
+
     fn image(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
         if !ctx.principal.can(Permission::Execute) {
             return CommandResponse::err(format!(
@@ -662,6 +692,11 @@ impl CommandExtension for AgentCommands {
                 "Generate an image with the configured OpenAI-compatible images endpoint and optionally save it",
             ),
             CommandSpec::new(
+                "voice",
+                "voice transcribe <audio-path|data-url> [--model=id] [--language=code]",
+                "Transcribe audio with the configured OpenAI-compatible /audio/transcriptions endpoint",
+            ),
+            CommandSpec::new(
                 "subagent",
                 "subagent <spawn|list|show> ...",
                 "Run a goal in an isolated child session (subagent) and inspect results",
@@ -683,6 +718,7 @@ impl CommandExtension for AgentCommands {
             "chat" => Some(self.chat(ctx, command)),
             "models" => Some(self.models(ctx, command)),
             "image" => Some(self.image(ctx, command)),
+            "voice" => Some(self.voice(ctx, command)),
             "subagent" => Some(self.subagent(ctx, command)),
             "team" => Some(self.team(ctx, command)),
             _ => None,

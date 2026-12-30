@@ -312,6 +312,28 @@ const mockProvider = createServer((req, res) => {
       });
       return;
     }
+    if (req.method === 'POST' && req.url === '/v1/audio/transcriptions') {
+      const bodyText = String(body);
+      if (bodyText.includes('filename="fail.wav"')) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'unsupported audio' } }));
+        return;
+      }
+      const modelMatch = bodyText.match(/name="model"\r?\n\r?\n([^\r\n]+)/);
+      const langMatch = bodyText.match(/name="language"\r?\n\r?\n([^\r\n]+)/);
+      if (!bodyText.includes('name="file"') || !modelMatch) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'missing multipart fields' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          text: `voice-verify: model=${modelMatch[1]} lang=${langMatch?.[1] ?? 'none'}`
+        })
+      );
+      return;
+    }
     if (req.url !== '/v1/chat/completions') {
       res.writeHead(404).end();
       return;
@@ -1006,6 +1028,63 @@ async function main() {
         !imageUsage.ok &&
         /usage: image generate/.test(imageUsage.output),
       `${imageBadSize.output.slice(0, 60)} | ${imageUsage.output.slice(0, 60)}`
+    );
+
+    // Voice transcription: multipart upload to /audio/transcriptions.
+    const wavBytes = Buffer.from([
+      0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x41, 0x56, 0x45
+    ]);
+    const wavPath = join(dataDir, 'voice.wav').replace(/\\/g, '/');
+    writeFileSync(wavPath, wavBytes);
+    const failWavPath = join(dataDir, 'fail.wav').replace(/\\/g, '/');
+    writeFileSync(failWavPath, wavBytes);
+    const voiceWav = await command(`voice transcribe ${wavPath} --language=th`);
+    check(
+      'voice transcribe uploads a wav file as multipart and returns the transcript',
+      voiceWav.ok &&
+        voiceWav.output === 'voice-verify: model=verify-model lang=th' &&
+        voiceWav.data?.text === 'voice-verify: model=verify-model lang=th' &&
+        voiceWav.data?.model === 'verify-model' &&
+        voiceWav.data?.language === 'th' &&
+        voiceWav.data?.mime === 'audio/wav' &&
+        voiceWav.data?.filename === 'voice.wav' &&
+        voiceWav.data?.bytes === wavBytes.length &&
+        String(voiceWav.data?.endpoint).endsWith('/v1/audio/transcriptions'),
+      voiceWav.output
+    );
+    const voiceDataUrl = await command(
+      'voice transcribe data:audio/mpeg;base64,//uQZA== --model=voice-model'
+    );
+    check(
+      'voice transcribe accepts data URLs and --model overrides',
+      voiceDataUrl.ok &&
+        voiceDataUrl.output === 'voice-verify: model=voice-model lang=none' &&
+        voiceDataUrl.data?.model === 'voice-model' &&
+        voiceDataUrl.data?.mime === 'audio/mpeg' &&
+        voiceDataUrl.data?.filename === 'audio.mp3' &&
+        voiceDataUrl.data?.bytes === 4 &&
+        voiceDataUrl.data?.language === undefined,
+      voiceDataUrl.output
+    );
+    const voiceUnsupported = await command('voice transcribe README.md');
+    const voiceMissing = await command('voice transcribe no-such-audio.wav');
+    const voiceBadUrl = await command('voice transcribe data:audio/wav;base64,');
+    const voiceProviderError = await command(`voice transcribe ${failWavPath}`);
+    const voiceUsage = await command('voice');
+    check(
+      'voice transcribe validates audio inputs, usage and surfaces provider errors',
+      !voiceUnsupported.ok &&
+        /unsupported audio type/.test(voiceUnsupported.output) &&
+        !voiceMissing.ok &&
+        /cannot read audio file/.test(voiceMissing.output) &&
+        !voiceBadUrl.ok &&
+        /invalid audio data URL/.test(voiceBadUrl.output) &&
+        !voiceProviderError.ok &&
+        /HTTP 400/.test(voiceProviderError.output) &&
+        /unsupported audio/.test(voiceProviderError.output) &&
+        !voiceUsage.ok &&
+        /usage: voice transcribe/.test(voiceUsage.output),
+      voiceProviderError.output.slice(0, 100)
     );
 
     // Update check / verified download against mock release manifests.

@@ -409,6 +409,230 @@ pub fn generate_image(
     })
 }
 
+/// Derived transcription result for `voice transcribe`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Transcription {
+    pub text: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    pub bytes: usize,
+    pub mime: String,
+    pub filename: String,
+    pub endpoint: String,
+}
+
+/// Derive the audio transcription endpoint from the chat completions endpoint.
+pub fn audio_transcriptions_url(config: &AiConfig) -> Option<String> {
+    let base = config.base_url.as_deref()?.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return None;
+    }
+    if let Some(prefix) = base.strip_suffix("/chat/completions") {
+        return Some(format!("{prefix}/audio/transcriptions"));
+    }
+    if base.ends_with("/v1") {
+        return Some(format!("{base}/audio/transcriptions"));
+    }
+    None
+}
+
+fn audio_mime_for_ext(ext: &str, path: &str) -> Result<(&'static str, String), String> {
+    let ext = ext.to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "wav" => "audio/wav",
+        "mp3" => "audio/mpeg",
+        "m4a" | "mp4" => "audio/mp4",
+        "webm" => "audio/webm",
+        "ogg" | "oga" => "audio/ogg",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        other => {
+            return Err(format!(
+                "unsupported audio type '.{other}' (from '{path}'): supported wav, mp3, m4a, mp4, webm, ogg, flac, aac"
+            ));
+        }
+    };
+    Ok((mime, ext))
+}
+
+fn deref_audio_input(raw: &str) -> Result<(Vec<u8>, String, String), String> {
+    const MAX_AUDIO_BYTES: usize = 25 * 1024 * 1024;
+    use base64::Engine as _;
+    use std::io::Read as _;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("audio input must not be empty".to_string());
+    }
+    if trimmed.to_ascii_lowercase().starts_with("data:") {
+        if !trimmed.to_ascii_lowercase().starts_with("data:audio/") {
+            return Err(
+                "invalid audio data URL: expected data:audio/<type>;base64,<data>".to_string(),
+            );
+        }
+        let (header, payload) = trimmed.split_once(";base64,").ok_or_else(|| {
+            "invalid audio data URL: expected data:audio/<type>;base64,<data>".to_string()
+        })?;
+        let payload: String = payload.chars().filter(|ch| !ch.is_whitespace()).collect();
+        if payload.is_empty() {
+            return Err(
+                "invalid audio data URL: expected data:audio/<type>;base64,<data>".to_string(),
+            );
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(payload.as_bytes())
+            .map_err(|err| format!("invalid base64 audio data: {err}"))?;
+        if bytes.is_empty() {
+            return Err("audio data URL contained no audio bytes".to_string());
+        }
+        if bytes.len() > MAX_AUDIO_BYTES {
+            return Err(format!(
+                "audio data is too large ({} bytes, maximum {MAX_AUDIO_BYTES})",
+                bytes.len()
+            ));
+        }
+        let mime = header
+            .trim_start_matches("data:")
+            .split(';')
+            .next()
+            .unwrap_or("audio/wav")
+            .to_string();
+        let ext = match mime.as_str() {
+            "audio/wav" | "audio/x-wav" => "wav",
+            "audio/mpeg" | "audio/mp3" => "mp3",
+            "audio/mp4" | "audio/m4a" => "m4a",
+            "audio/webm" => "webm",
+            "audio/ogg" => "ogg",
+            "audio/flac" => "flac",
+            "audio/aac" => "aac",
+            other => {
+                return Err(format!(
+                    "unsupported audio data URL type '{other}': supported audio/wav, audio/mpeg, audio/mp4, audio/webm, audio/ogg, audio/flac, audio/aac"
+                ));
+            }
+        };
+        return Ok((bytes, mime, format!("audio.{ext}")));
+    }
+    let path = std::path::Path::new(trimmed);
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("");
+    let (mime, _) = audio_mime_for_ext(ext, trimmed)?;
+    let metadata = std::fs::metadata(path)
+        .map_err(|err| format!("cannot read audio file '{trimmed}': {err}"))?;
+    if metadata.len() > MAX_AUDIO_BYTES as u64 {
+        return Err(format!(
+            "audio file is too large ({} bytes, maximum {MAX_AUDIO_BYTES})",
+            metadata.len()
+        ));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_to_end(&mut bytes))
+        .map_err(|err| format!("cannot read audio file '{trimmed}': {err}"))?;
+    if bytes.is_empty() {
+        return Err(format!("audio file '{trimmed}' is empty"));
+    }
+    let filename = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("audio")
+        .to_string();
+    Ok((bytes, mime.to_string(), filename))
+}
+
+/// Send an audio file to an OpenAI-compatible `/audio/transcriptions`
+/// endpoint (multipart form upload) and return the transcript text.
+pub fn transcribe(
+    config: &AiConfig,
+    input: &str,
+    model_override: Option<&str>,
+    language: Option<&str>,
+) -> Result<Transcription, String> {
+    if !chat_configured(config) {
+        return Err(
+            "AI provider is not configured: set ai.base_url, ai.model, ai.api_key_env and ai.enabled=true"
+                .to_string(),
+        );
+    }
+    let endpoint = audio_transcriptions_url(config).ok_or_else(|| {
+        "cannot derive audio endpoint from ai.base_url: expected an OpenAI-compatible '.../chat/completions' or '.../v1' URL"
+            .to_string()
+    })?;
+    let (bytes, mime, filename) = deref_audio_input(input)?;
+    let model = model_override
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| config.model.clone())
+        .unwrap_or_default();
+    let language = language
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let api_key = resolve_api_key(config)?;
+    let timeout = Duration::from_millis(config.timeout_ms.clamp(1000, 600_000));
+    let boundary = format!("----WORAudio{}", uuid::Uuid::new_v4().simple());
+    let mut body: Vec<u8> = Vec::new();
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: {mime}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(&bytes);
+    body.extend_from_slice(b"\r\n");
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{model}\r\n"
+        )
+        .as_bytes(),
+    );
+    if let Some(language) = &language {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n{language}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    let agent = ureq::AgentBuilder::new().timeout(timeout).build();
+    let response = agent
+        .post(&endpoint)
+        .set("Authorization", &format!("Bearer {api_key}"))
+        .set(
+            "Content-Type",
+            &format!("multipart/form-data; boundary={boundary}"),
+        )
+        .set("Accept", "application/json")
+        .send_bytes(&body);
+    let value: Value = match response {
+        Ok(response) => response
+            .into_json()
+            .map_err(|err| format!("audio transcription provider returned invalid JSON: {err}"))?,
+        Err(ureq::Error::Status(code, response)) => return Err(http_error(code, response)),
+        Err(err) => return Err(format!("audio transcription request failed: {err}")),
+    };
+    let text = value
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| format!("audio transcription response had no 'text': {value}"))?
+        .to_string();
+    Ok(Transcription {
+        text,
+        model,
+        language,
+        bytes: bytes.len(),
+        mime,
+        filename,
+        endpoint,
+    })
+}
+
 /// Send a chat completion request using the configured model.
 pub fn complete(config: &AiConfig, messages: &[(String, String)]) -> Result<String, String> {
     complete_with(config, messages, &ChatOptions::default())
