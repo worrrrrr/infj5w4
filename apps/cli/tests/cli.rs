@@ -143,7 +143,7 @@ fn help_version_and_overview_commands() {
         status.stdout
     );
     assert!(
-        status.stdout.contains("backends: 4 total (healthy 4"),
+        status.stdout.contains("backends: 5 total (healthy 5"),
         "{}",
         status.stdout
     );
@@ -169,8 +169,8 @@ fn help_version_and_overview_commands() {
     assert_eq!(status["state"], "running");
     assert_eq!(status["mode"], "autonomous");
     assert_eq!(status["initialized"], true);
-    assert_eq!(status["backends"]["total"], 4);
-    assert_eq!(status["backends"]["healthy"], 4);
+    assert_eq!(status["backends"]["total"], 5);
+    assert_eq!(status["backends"]["healthy"], 5);
     assert_eq!(status["backends"]["unhealthy"], 0);
     assert!(status["scheduler"]["workers"].as_u64().unwrap() >= 1);
     assert_eq!(status["principal"]["name"], "local");
@@ -213,6 +213,7 @@ fn help_version_and_overview_commands() {
         ids,
         vec![
             "embedded.astro",
+            "embedded.browser",
             "embedded.calc",
             "embedded.files",
             "embedded.shell"
@@ -246,7 +247,7 @@ fn help_version_and_overview_commands() {
     assert!(health.stdout.contains("embedded.calc"), "{}", health.stdout);
     let health = ok(root, &["health", "--json"]).json();
     assert_eq!(health["overall"], "healthy");
-    assert_eq!(health["backends"].as_array().unwrap().len(), 4);
+    assert_eq!(health["backends"].as_array().unwrap().len(), 5);
 
     let events = ok(root, &["events", "--limit=5", "--json"]).json();
     let events = events.as_array().unwrap();
@@ -876,7 +877,7 @@ fn process_backend_worker_serves_shell_over_rpc() {
         degraded.stderr
     );
     let status = ok(broken.path(), &["status", "--json"]).json();
-    assert_eq!(status["backends"]["total"], 4);
+    assert_eq!(status["backends"]["total"], 5);
     assert_eq!(status["startup_warnings"].as_array().unwrap().len(), 1);
     assert!(
         status["startup_warnings"][0]

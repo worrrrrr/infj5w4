@@ -35,6 +35,13 @@ const mockProvider = createServer((req, res) => {
   let body = '';
   req.on('data', (chunk) => (body += chunk));
   req.on('end', () => {
+    if (req.method === 'GET' && req.url === '/page') {
+      const html =
+        '<!doctype html><html><head><title>WOR Verify Page</title><style>.x{color:red}</style></head><body><h1>Hello browser</h1><script>window.__evil = true</script><p>fetched by backend</p></body></html>';
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(html);
+      return;
+    }
     if (req.headers.authorization !== 'Bearer verify-secret') {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'bad api key' } }));
@@ -147,8 +154,8 @@ async function main() {
 
     const status = await (await fetch(`${base}/api/status`)).json();
     check(
-      'status reports 4 healthy embedded backends',
-      status.backends.healthy === 4 && status.backends.total === 4,
+      'status reports 5 healthy embedded backends',
+      status.backends.healthy === 5 && status.backends.total === 5,
       JSON.stringify(status.backends)
     );
     check(
@@ -555,6 +562,39 @@ async function main() {
       'files.read rejects path traversal',
       !workspaceEscape.ok && /inside the workspace/.test(workspaceEscape.output),
       workspaceEscape.output
+    );
+
+    // Browser backend: bounded HTTP fetch with title/text extraction.
+    const browserPage = await command(
+      `run browser.fetch {"url":"http://127.0.0.1:${providerPort}/page"}`
+    );
+    check(
+      'browser.fetch returns status, title and readable text (scripts/styles stripped)',
+      browserPage.ok &&
+        browserPage.data?.output?.status === 200 &&
+        browserPage.data?.output?.title === 'WOR Verify Page' &&
+        browserPage.data?.output?.text.includes('Hello browser') &&
+        browserPage.data?.output?.text.includes('fetched by backend') &&
+        !browserPage.data?.output?.text.includes('__evil') &&
+        browserPage.data?.output?.truncated === false,
+      `${browserPage.data?.output?.status} ${browserPage.data?.output?.title}`
+    );
+    const browserTruncated = await command(
+      `run browser.fetch {"url":"http://127.0.0.1:${providerPort}/page","max_bytes":40}`
+    );
+    check(
+      'browser.fetch honors max_bytes truncation',
+      browserTruncated.ok &&
+        browserTruncated.data?.output?.truncated === true &&
+        browserTruncated.data?.output?.bytes === 40 &&
+        browserTruncated.data?.output?.content.length === 40,
+      `bytes=${browserTruncated.data?.output?.bytes} truncated=${browserTruncated.data?.output?.truncated}`
+    );
+    const browserBad = await command('run browser.fetch {"url":"file:///etc/passwd"}');
+    check(
+      'browser.fetch rejects non-http(s) schemes',
+      !browserBad.ok && /must start with http:\/\/ or https:\/\//.test(browserBad.output),
+      browserBad.output.slice(0, 120)
     );
 
     console.log(`\nALL ${steps.length} CHECKS PASSED`);

@@ -209,6 +209,7 @@ fn bootstrap_initializes_embedded_backends_and_runs_tasks() {
         ids,
         vec![
             "embedded.astro",
+            "embedded.browser",
             "embedded.calc",
             "embedded.files",
             "embedded.shell"
@@ -225,7 +226,7 @@ fn bootstrap_initializes_embedded_backends_and_runs_tasks() {
     // Health is healthy after a refresh.
     let health = core.health(true);
     assert_eq!(health.overall, HealthState::Healthy);
-    assert_eq!(health.backends.len(), 4);
+    assert_eq!(health.backends.len(), 5);
     assert!(
         health
             .backends
@@ -849,7 +850,7 @@ fn commands_cover_the_builtin_language() {
     assert_eq!(version.output, format!("WOR {}", env!("CARGO_PKG_VERSION")));
     let status = core.execute_line(&ctx, "status");
     assert!(status.ok);
-    assert!(status.data["backends"]["total"] == 4);
+    assert!(status.data["backends"]["total"] == 5);
     assert!(status.data["mode"] == "autonomous");
     let whoami = core.execute_line(&ctx, "whoami");
     assert_eq!(whoami.data["role"], "admin");

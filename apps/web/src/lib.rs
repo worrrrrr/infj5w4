@@ -194,7 +194,7 @@ mod tests {
 
         let summary = server_check(&core, Some(static_dir.clone())).unwrap();
         assert!(summary.contains("server check ok"), "{summary}");
-        assert!(summary.contains("4 backend(s)"), "{summary}");
+        assert!(summary.contains("5 backend(s)"), "{summary}");
         assert!(summary.contains("capability(ies)"), "{summary}");
         assert!(summary.contains("web UI served from"), "{summary}");
 

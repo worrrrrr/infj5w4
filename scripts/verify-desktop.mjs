@@ -278,7 +278,7 @@ async function runUiTests(desktopUrl) {
     const loaded = await waitFor(
       `document.readyState === 'complete' &&
        Boolean(document.querySelector('select[aria-label="Mode"]')) &&
-       document.body.innerText.includes('4/4 healthy')`,
+       document.body.innerText.includes('5/5 healthy')`,
       'workspace UI to load from the desktop server'
     );
     check(
@@ -482,6 +482,54 @@ async function runUiTests(desktopUrl) {
     );
     check('headless UI: Files tab opens README.md in the editor', String(editor).includes('# WOR'), String(editor).replace(/\n/g, ' '));
 
+    // 4b. Docs tab renders a Markdown preview of README.md.
+    await clickByText('.context-panel', '[role="tab"]', 'Docs');
+    await waitFor(`Boolean(document.querySelector('[aria-label="Document path"]'))`, 'Docs tab');
+    const docPreview = await waitFor(
+      `(() => {
+        const rendered = document.querySelector('.doc-rendered');
+        const title = rendered?.querySelector('h1')?.textContent || '';
+        return rendered && title === 'WOR' && rendered.innerText.includes('modular, local-first') ? true : false;
+      })()`,
+      'README Markdown preview',
+      15000
+    );
+    check('headless UI: Docs tab renders Markdown preview of README.md', docPreview === true);
+
+    // 4c. Browser tab fetches the workspace page via browser.fetch.
+    await clickByText('.context-panel', '[role="tab"]', 'Browser');
+    await waitFor(`Boolean(document.querySelector('[aria-label="Browser URL"]'))`, 'Browser tab');
+    await fill('[aria-label="Browser URL"]', desktopUrl);
+    await sleep(150);
+    await clickByText('.context-panel', 'button', 'Go');
+    let browserInfo = null;
+    try {
+      browserInfo = await waitFor(
+        `(() => {
+          const result = document.querySelector('.browser-result');
+          if (!result) return false;
+          const title = result.querySelector('.browser-title')?.textContent || '';
+          const meta = result.querySelector('.browser-meta')?.innerText || '';
+          return title.includes('WOR') && meta.includes('200') ? { title, meta } : false;
+        })()`,
+        'Browser tab fetch result',
+        15000
+      );
+    } catch (err) {
+      const debug = await evaluate(`({
+        urlInput: document.querySelector('[aria-label="Browser URL"]')?.value,
+        panelText: document.querySelector('.context-panel')?.innerText.slice(-500),
+        error: document.querySelector('.files-error')?.innerText,
+        chatError: document.querySelector('.banner-error')?.innerText
+      })`);
+      throw new Error(`${err.message} debug=${JSON.stringify(debug)}`);
+    }
+    check(
+      'headless UI: Browser tab fetches a URL via browser.fetch and shows title/status',
+      browserInfo && browserInfo.title.includes('WOR') && browserInfo.meta.includes('200'),
+      String(browserInfo?.title || '').slice(0, 60)
+    );
+
     // 5. Reading tab computes the combined 4-system reading.
     await clickByText('.rail', '[role="tab"]', 'Reading');
     await waitFor(`Boolean(document.querySelector('.reading-form'))`, 'Reading tab');
@@ -543,7 +591,7 @@ try {
     'desktop workspace report validates built UI + embedded API',
     Boolean(parsed?.ok) &&
       String(parsed?.workspace).includes('desktop workspace ready') &&
-      String(parsed?.workspace).includes('4 backends') &&
+      String(parsed?.workspace).includes('5 backends') &&
       String(parsed?.workspace).includes(uiDir),
     parsed?.workspace
   );

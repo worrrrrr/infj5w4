@@ -4,7 +4,7 @@ WOR is a modular, local-first orchestration system written in Rust. It combines 
 
 ## Features
 
-- **Capability-based backends** — embedded math, astrology and shell backends, plus external `process` and `remote` backends speaking a JSON-lines RPC protocol.
+- **Capability-based backends** - embedded math, astrology, shell, files and browser backends, plus external `process` and `remote` backends speaking a JSON-lines RPC protocol.
 - **Task scheduler** — queued/running task lifecycle, worker pool, timeouts, cancellation of queued work, round-robin routing and per-capability preferred backends.
 - **Failure isolation** — failing initialization, backend errors and panics are contained and reported as health state instead of crashing the system.
 - **Embedded persistence** — tasks, events, configuration, tokens and agent memory survive restarts using `redb` and JSON files.
@@ -127,12 +127,12 @@ cargo run -p wor-desktop --bin wor-desktop -- --check --json
 cargo run -p wor-desktop --bin wor-desktop -- --check-workspace --json
 ```
 
-Neither `--check`, `--check-workspace` nor `--serve-workspace` creates a window or WebView. The automated desktop headless checker verifies the embedded server + built UI + custom `--static-dir`, then starts `--serve-workspace` and drives the built workspace UI through a **headless Edge/Chrome (CDP)** browser: Build-mode chat (`succeeded: 42`), Plan review approve (`succeeded: 4`), permission confirmation + Read Only block / Workspace Write allow in Terminal, tool-approval Ask mode + Approvals allow, Automations add/tick/remove, Files list + open `README.md`, and Reading (4 sections) — no visible window opens:
+Neither `--check`, `--check-workspace` nor `--serve-workspace` creates a window or WebView. The automated desktop headless checker verifies the embedded server + built UI + custom `--static-dir`, then starts `--serve-workspace` and drives the built workspace UI through a **headless Edge/Chrome (CDP)** browser: Build-mode chat (`succeeded: 42`), Plan review approve (`succeeded: 4`), permission confirmation + Read Only block / Workspace Write allow in Terminal, tool-approval Ask mode + Approvals allow, Automations add/tick/remove, Files list + open `README.md`, Docs Markdown preview, Browser tab fetch, and Reading (4 sections) — no visible window opens:
 
 ```sh
 cargo build -p wor-desktop
 node scripts/verify-desktop.mjs
-# ALL 18 DESKTOP HEADLESS CHECKS PASSED (no window opened)
+# ALL 20 DESKTOP HEADLESS CHECKS PASSED (no window opened)
 ```
 
 ## Built-in capabilities
@@ -153,6 +153,7 @@ node scripts/verify-desktop.mjs
 | `files.list` | `embedded.files` | `{"path": ".", "root": "optional workspace dir"}` | Lists workspace entries (dirs first, hides `.git`/`node_modules`/`target` by default) |
 | `files.read` | `embedded.files` | `{"path": "README.md", "max_bytes": 262144}` | Reads a text file (binary detection, truncation flag); path traversal is rejected |
 | `files.write` | `embedded.files` | `{"path": "notes/todo.txt", "content": "..."}` | Writes a UTF-8 file inside the workspace, creating parent directories |
+| `browser.fetch` | `embedded.browser` | `{"url": "https://example.com", "max_bytes": 262144}` | Fetches an HTTP(S) page (256 KB default, 15 s timeout) and returns status, title, readable text (scripts/styles stripped), raw content and truncation flag |
 
 Detailed reading inputs are simple: pass `date` (`YYYY-MM-DD`), `time` (`HH:MM`) and `city` (a Thai province or major world city). The built-in lookup covers all 77 Thai provinces plus major cities worldwide with approximate coordinates and IANA time zones (DST-aware via `chrono-tz`). You can still pass explicit ISO datetimes with UTC offsets and `latitude`/`longitude` for full control, or `timezone` / `utc_offset_minutes` to override the city timezone. If no location can be resolved, 0°/0° is assumed and `location.assumed = true`.
 
@@ -207,7 +208,7 @@ The Svelte web UI provides a three-column workspace modeled after modern agent d
 - **Left rail** — Workspace, ดูดวง / Reading, Command, Tasks (badge = currently queued/running tasks only, hidden when idle), Capabilities, Backends, Events, Overview; collapsible and resizable with persisted widths.
 - **Workspace chat** — conversation history per session, plan steps, copy / regenerate message actions, prompt chips and attachments. `Mode` is `Build` (execute tools with the rules planner), `Chat` (real OpenAI-compatible model) or `Plan` (plan only, no execution). In Plan mode the returned plan is held pending and shown as a review card with **อนุมัติ & รัน** (`approve --session=...`) and **ปฏิเสธ** (`reject --session=...`) buttons. `Permission` selects the session preset — `Read Only` (math/astro/files.list/files.read only), `Workspace Write` (embedded tools incl. `shell.exec` and `files.*`) or `Full access` (any capability incl. external backends; the composer shows an inline risk-acknowledgement step and the backend requires `--confirm`). Presets are enforced for `run`/`submit`, Terminal, Files and agent steps (`ask`/`approve`), persisted per session, and reset per new chat. `Model` is populated from the provider's real `GET /models` catalog and `Effort` (`Auto`/`Low`/`Medium`/`High`) is sent as `reasoning_effort` to the provider.
 - **Composer `+` menu** — `Add`: File (attach a text file ≤ 256 KB into the message), Plan mode (toggle, with a blue Plan chip), New chat; `Commands`: Models (refresh catalog), Export JSON, Clear, Status.
-- **Side panel** - Context (system status, appearance themes, quick actions, API token), Sessions (search, rename, fork, archive, export JSON, clear), **Files** (workspace folder picker, directory navigation, text preview, editor with Save/Reset backed by `files.list`/`files.read`/`files.write`), **Automations** (add one-shot/recurring `schedule` entries, Run now, Remove; state refreshes automatically), **Approvals** (per-session `Auto` / `Ask before tools` mode; pending `shell.exec` / `files.write` requests with Allow & run / Deny and recent decision history), Terminal (`shell.exec` with command history), and Events.
+- **Side panel** - Context (system status, appearance themes, quick actions, API token), Sessions (search, rename, fork, archive, export JSON, clear), **Files** (workspace folder picker, directory navigation, text preview, editor with Save/Reset backed by `files.list`/`files.read`/`files.write`), **Docs** (open a workspace file and preview Markdown/JSON/HTML or raw source), **Browser** (fetch an HTTP(S) URL through `browser.fetch`; title, status, readable text and sandboxed HTML preview), **Automations** (add one-shot/recurring `schedule` entries, Run now, Remove; state refreshes automatically), **Approvals** (per-session `Auto` / `Ask before tools` mode; pending `shell.exec` / `files.write` requests with Allow & run / Deny and recent decision history), Terminal (`shell.exec` with command history), and Events.
 - **Command palette** — `Ctrl/Cmd+K` to jump to any page/session or run actions (new chat, focus composer, refresh, toggle side panel).
 - **Themes** — Ocean, Violet, Emerald and Sunset accent presets persisted in `localStorage`.
 - **Structure** — the UI is split into Svelte components under `apps/web/ui/src/lib/components/` (`Composer`, `ChatThread`, `ReadingPanel`, `FilesPanel`, `TerminalPanel`, `ContextPanel`, `SessionsPanel`, `CommandPanel`, `OverviewPanel`, `CommandPalette`) plus utilities `#lib/types.ts` and `#lib/format.ts`; `routes/+page.svelte` keeps layout, state and API orchestration.
@@ -284,7 +285,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --no-fail-fast
 ```
 
-End-to-end workspace checker (starts a mock AI provider + real `wor-server` and asserts 57 steps, including model catalog/overrides, plan review, permission presets, tool approvals, automations, and the files backend):
+End-to-end workspace checker (starts a mock AI provider + real `wor-server` and asserts 60 steps, including model catalog/overrides, plan review, permission presets, tool approvals, automations, files and browser backends):
 
 ```sh
 cargo build -p wor-web --bin wor-server
@@ -296,7 +297,7 @@ Headless desktop checker (never opens a window; also drives the real workspace U
 ```sh
 cargo build -p wor-desktop
 node scripts/verify-desktop.mjs
-# ALL 18 DESKTOP HEADLESS CHECKS PASSED (no window opened)
+# ALL 20 DESKTOP HEADLESS CHECKS PASSED (no window opened)
 ```
 
 See `docs/FEATURES.md` for the reference-app reverse-engineering notes and feature checklist.

@@ -4,11 +4,13 @@
 //! process arguments into a [`Command`], the TUI/desktop/web console parse
 //! typed lines, and the core executes them against the same [`CommandRunner`].
 
+pub mod browser;
 mod command;
 pub mod files;
 mod runner;
 mod shell;
 
+pub use browser::BrowserBackend;
 pub use command::{Command, CommandError, parse_input, quote_arg, tokenize_line};
 pub use files::FilesBackend;
 pub use model::CommandResponse;

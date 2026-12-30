@@ -122,7 +122,7 @@ fn headless_check_runs_the_real_core_and_agent_paths() {
     assert!(
         report
             .stdout
-            .starts_with(&format!("WOR {VERSION} desktop ready: 4 backend(s), ")),
+            .starts_with(&format!("WOR {VERSION} desktop ready: 5 backend(s), ")),
         "{}",
         report.stdout
     );
@@ -165,14 +165,14 @@ fn headless_check_runs_the_real_core_and_agent_paths() {
     let json = ok(&["--check", "--json", "--data-dir", &data]).json();
     assert_eq!(json["ok"], true);
     assert_eq!(json["version"], VERSION);
-    assert_eq!(json["backends"], 4);
+    assert_eq!(json["backends"], 5);
     assert!(
         json["capabilities"].as_u64().unwrap() >= 6,
         "expected at least 6 capabilities: {json}"
     );
     let summary = json["summary"].as_str().unwrap();
     assert!(summary.contains("desktop ready"), "{summary}");
-    assert!(summary.contains("4 backend(s)"), "{summary}");
+    assert!(summary.contains("5 backend(s)"), "{summary}");
 
     // --config=path syntax works and points at a custom config file.
     let custom = tempfile::tempdir().unwrap();
@@ -217,7 +217,7 @@ fn headless_check_reports_broken_external_backends_as_warnings() {
     let data = data_dir_arg(dir.path());
     let check = ok(&["--check", "--data-dir", &data]);
     assert!(check.stdout.contains("desktop ready"), "{}", check.stdout);
-    assert!(check.stdout.contains("4 backend(s)"), "{}", check.stdout);
+    assert!(check.stdout.contains("5 backend(s)"), "{}", check.stdout);
     assert!(
         check.stdout.contains("2 startup warning(s)"),
         "{}",
@@ -229,7 +229,7 @@ fn headless_check_reports_broken_external_backends_as_warnings() {
 
     let json = ok(&["--check", "--json", "--data-dir", &data]).json();
     assert_eq!(json["ok"], true);
-    assert_eq!(json["backends"], 4);
+    assert_eq!(json["backends"], 5);
     assert!(
         json["summary"]
             .as_str()
@@ -287,7 +287,7 @@ fn check_workspace_serves_the_built_web_ui_from_the_desktop_shell() {
         check.stdout
     );
     assert!(check.stdout.contains(ui_arg.as_str()), "{}", check.stdout);
-    assert!(check.stdout.contains("4 backends"), "{}", check.stdout);
+    assert!(check.stdout.contains("5 backends"), "{}", check.stdout);
 
     let json = ok(&[
         "--check-workspace",

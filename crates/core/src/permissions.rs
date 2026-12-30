@@ -55,13 +55,13 @@ pub fn capability_allowed(preset: &str, capability: &str) -> bool {
         "read_only" => {
             capability.starts_with("math.")
                 || capability.starts_with("astro.")
-                || matches!(capability, "files.list" | "files.read")
+                || matches!(capability, "files.list" | "files.read" | "browser.fetch")
         }
         _ => {
             capability.starts_with("math.")
                 || capability.starts_with("astro.")
                 || capability.starts_with("files.")
-                || capability == "shell.exec"
+                || matches!(capability, "shell.exec" | "browser.fetch")
         }
     }
 }
@@ -118,6 +118,8 @@ mod tests {
         assert!(capability_allowed("read_only", "math.evaluate"));
         assert!(capability_allowed("read_only", "astro.reading"));
         assert!(capability_allowed("read_only", "files.read"));
+        assert!(capability_allowed("read_only", "browser.fetch"));
+        assert!(capability_allowed("workspace_write", "browser.fetch"));
         assert!(!capability_allowed("read_only", "files.write"));
         assert!(!capability_allowed("read_only", "shell.exec"));
         assert!(capability_allowed("workspace_write", "files.write"));

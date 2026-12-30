@@ -47,7 +47,9 @@
 	} from '#lib/types.ts';
 	import ApprovalsPanel from '#lib/components/ApprovalsPanel.svelte';
 	import AutomationsPanel from '#lib/components/AutomationsPanel.svelte';
+	import BrowserPanel from '#lib/components/BrowserPanel.svelte';
 	import ChatThread from '#lib/components/ChatThread.svelte';
+	import DocumentsPanel from '#lib/components/DocumentsPanel.svelte';
 	import CommandPalette from '#lib/components/CommandPalette.svelte';
 	import CommandPanel from '#lib/components/CommandPanel.svelte';
 	import Composer from '#lib/components/Composer.svelte';
@@ -1202,6 +1204,8 @@
 						<TabsTab value="context">Context</TabsTab>
 						<TabsTab value="sessions">Sessions</TabsTab>
 						<TabsTab value="files">Files</TabsTab>
+						<TabsTab value="docs">Docs</TabsTab>
+						<TabsTab value="browser">Browser</TabsTab>
 						<TabsTab value="automations">Automations</TabsTab>
 						<TabsTab value="approvals">Approvals</TabsTab>
 						<TabsTab value="terminal">Terminal</TabsTab>
@@ -1236,6 +1240,14 @@
 
 					<TabsPanel value="files">
 						<FilesPanel session={chatSession} />
+					</TabsPanel>
+
+					<TabsPanel value="docs">
+						<DocumentsPanel session={chatSession} />
+					</TabsPanel>
+
+					<TabsPanel value="browser">
+						<BrowserPanel session={chatSession} />
 					</TabsPanel>
 
 					<TabsPanel value="automations">
