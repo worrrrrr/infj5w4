@@ -99,6 +99,33 @@
 	let readingBusy = $state(false);
 	let readingResult = $state<ReadingResult | null>(null);
 	let readingError = $state<string | null>(null);
+	let readingDateInput: HTMLInputElement | undefined = $state();
+	let readingTimeInput: HTMLInputElement | undefined = $state();
+	let readingCityInput: HTMLInputElement | undefined = $state();
+
+	function onReadingDateInput(event: Event): void {
+		const input = event.currentTarget as HTMLInputElement;
+		if (input.value.length === 10) readingTimeInput?.focus();
+	}
+
+	function onReadingTimeInput(event: Event): void {
+		const input = event.currentTarget as HTMLInputElement;
+		if (input.value.length >= 5) readingCityInput?.focus();
+	}
+
+	function onReadingDateKeydown(event: KeyboardEvent): void {
+		if (event.key === 'Enter') {
+			event.preventDefault();
+			readingTimeInput?.focus();
+		}
+	}
+
+	function onReadingTimeKeydown(event: KeyboardEvent): void {
+		if (event.key === 'Enter') {
+			event.preventDefault();
+			readingCityInput?.focus();
+		}
+	}
 
 	function reportError(err: unknown): void {
 		error = errorText(err);
@@ -527,13 +554,30 @@
 				>
 					<div class="row" style="flex-wrap: wrap">
 						<label for="reading-date" class="muted small">วันเกิด</label>
-						<input id="reading-date" type="date" bind:value={readingDate} style="width: 160px" />
+						<input
+							id="reading-date"
+							type="date"
+							bind:this={readingDateInput}
+							bind:value={readingDate}
+							oninput={onReadingDateInput}
+							onkeydown={onReadingDateKeydown}
+							style="width: 160px"
+						/>
 						<label for="reading-time" class="muted small">เวลาเกิด</label>
-						<input id="reading-time" type="time" bind:value={readingTime} style="width: 120px" />
+						<input
+							id="reading-time"
+							type="time"
+							bind:this={readingTimeInput}
+							bind:value={readingTime}
+							oninput={onReadingTimeInput}
+							onkeydown={onReadingTimeKeydown}
+							style="width: 120px"
+						/>
 						<label for="reading-city" class="muted small">เมือง/จังหวัดที่เกิด</label>
 						<input
 							id="reading-city"
 							type="text"
+							bind:this={readingCityInput}
 							list="reading-cities"
 							bind:value={readingCity}
 							placeholder="เช่น ยะลา, Bangkok, Tokyo, London, New York"
