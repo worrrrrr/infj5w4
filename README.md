@@ -301,7 +301,7 @@ node scripts/verify-desktop.mjs
 # ALL 23 DESKTOP HEADLESS CHECKS PASSED (no window opened)
 ```
 
-See `docs/FEATURES.md` for the reference-app reverse-engineering notes and feature checklist.
+See `docs/FEATURES.md` for the reference-app reverse-engineering notes and feature checklist, `docs/METRICS.md` for how progress is measured, and `docs/SCORECARD.md` for the current scoreboard (`node scripts/scoreboard.mjs --full --write`).
 
 Web UI checks:
 

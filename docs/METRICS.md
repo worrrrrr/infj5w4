@@ -1,0 +1,58 @@
+# How we measure "better"
+
+Counting features or checkmarks is not enough on its own. WOR is measured on four independent axes; every change should move at least one of them **with evidence**, and never regress another.
+
+Run `node scripts/scoreboard.mjs --full --write` to regenerate `docs/SCORECARD.md`.
+
+## 1. Reference parity coverage (what is still missing)
+
+Source: `docs/FEATURES.md`, which lists features observed in the reference apps (DeepSeek Harness 0.4.0-rc.2 packages and OpenCode Desktop i18n/native shell) with implementation + verification evidence.
+
+- Score = `(Done + 0.5 × Partial) / Total tracked rows × 100`
+- A row is only `Done` when it has an implementation pointer **and** a verification entry (Rust test, checker step, or headless UI check).
+- Baseline (2026-12-30): **95.5%** = 21 Done / 0 Partial / 1 Not yet (`#17 Subagents / agent teams / worktrees / plugins / skills`).
+- Limitation: the denominator is our *tracked* inventory, not every one of DeepSeek's ~75 UI packages or OpenCode's full surface. New reference features must be added to the table before claiming coverage. This metric says "closes the tracked gap", not "identical to the reference app".
+
+## 2. Verification depth (does it actually work)
+
+Source: headless checkers that start real processes and drive real UI, no manual claims:
+
+| Check | What it proves | Baseline |
+|---|---|---|
+| `cargo test --workspace` | Rust unit/integration tests against the real core/backends | 165 passed / 0 failed |
+| `node scripts/verify-workspace.mjs` | real `wor-server` + mock OpenAI provider: HTTP/API, commands, backends, persistence, permissions, approvals, schedules, browser/files, feedback, usage | 68 checks |
+| `node scripts/verify-desktop.mjs` | `wor-desktop --check*` + windowless `--serve-workspace` driven by headless Edge/Chrome CDP (chat, plan review, usage/feedback/read-aloud, permissions, approvals, automations, files, docs, browser, reading) | 23 checks |
+| Manual live-provider runs (Groq `openai/gpt-oss-120b`) | real model request/response, reasoning effort, attachments | done ad hoc (not in CI) |
+
+Rules:
+- A new UI feature needs a **headless browser** assertion (DOM/state), not just a build success.
+- A new backend feature needs a Rust test or a checker step with observable output.
+- A new command must be exercised through `/api/commands` (the same path the UI uses).
+
+## 3. Quality gates (does it stay healthy)
+
+- `cargo fmt --all -- --check` → pass/fail
+- `cargo clippy --workspace --all-targets -- -D warnings` → 0 warnings
+- `npm run check` (svelte-check) → 0 errors / 0 warnings
+- `npm run build` → static UI build succeeds
+- Headless UI check asserts **zero uncaught page exceptions / console errors**
+
+Any red gate blocks calling a change "better".
+
+## 4. User-facing outcome (does it feel better / faster)
+
+Not fully automated yet; the targets to track next:
+- **Task success on real requests**: e.g. Build (`calculate 6*7`), Plan review → approve, Chat with attachment + effort, Reading from date/time/city, Automations tick, Docs/Browser preview — all currently covered in headless checks.
+- **Latency**: time-to-first-token / chat response time (needs timing capture in `verify-workspace` / live provider script).
+- **UI responsiveness**: no long blocking calls; polling intervals documented (4 s refresh, 3 s approvals/automations).
+- **Live model quality**: compare real-provider answers against a fixed prompt set using an optional `verify-live` script (planned; requires `GROQ_API_KEY` / `GEMINI_API_KEY`).
+- **Your acceptance**: whether a person using the desktop window can complete the task without falling back to CLI.
+
+## What counts as an improvement
+
+1. Parity score ↑ (and remaining list shrinks), **and**
+2. headless verification count ↑ with the new behavior asserted (not just refactored), **and**
+3. all quality gates stay green, **and**
+4. if possible, a live-provider/manual UAT check is recorded.
+
+A change that only increases code size or checkmarks without a new asserted behavior does **not** count as progress.
