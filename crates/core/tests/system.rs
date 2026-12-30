@@ -2988,3 +2988,236 @@ fn update_check_and_verified_download() {
     server.join().unwrap();
     core.shutdown().unwrap();
 }
+
+#[test]
+fn plugin_marketplace_search_and_registry_install() {
+    use sha2::{Digest, Sha256};
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    let calc_manifest = r#"{"name":"calc-pack","version":"1.0.0","description":"Math helpers","commands":{"pack-eval":"run math.evaluate expression={args}"}}"#;
+    let calc_sha = format!("{:x}", Sha256::digest(calc_manifest.as_bytes()));
+    let calc_manifest_server = calc_manifest.to_string();
+    let calc_sha_server = calc_sha.clone();
+    let broken_manifest = r#"{"name":"broken-pack","version":"1.0.0","commands":{"broken-eval":"run math.evaluate expression=1"}}"#.to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        for _ in 0..9 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            let path = request_line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("")
+                .to_string();
+            loop {
+                let mut header = String::new();
+                if reader.read_line(&mut header).unwrap() == 0 || header.trim().is_empty() {
+                    break;
+                }
+            }
+            let (content_type, body) = match path.as_str() {
+                "/registry.json" => (
+                    "application/json",
+                    serde_json::json!({
+                        "name": "verify-registry",
+                        "version": "1.0.0",
+                        "plugins": [
+                            {
+                                "name": "calc-pack",
+                                "version": "1.0.0",
+                                "description": "Math helpers",
+                                "tags": ["math", "tools"],
+                                "manifest_url": "plugins/calc-pack.json",
+                                "sha256": calc_sha_server
+                            },
+                            {
+                                "name": "inline-pack",
+                                "version": "0.2.0",
+                                "description": "Inline demo",
+                                "tags": ["demo"],
+                                "manifest": {
+                                    "name": "inline-pack",
+                                    "version": "0.2.0",
+                                    "description": "Inline plugin",
+                                    "commands": {"inline-eval": "run math.evaluate expression={args}"}
+                                }
+                            },
+                            {
+                                "name": "broken-pack",
+                                "version": "1.0.0",
+                                "description": "Broken checksum",
+                                "tags": ["demo"],
+                                "manifest_url": "/plugins/broken.json",
+                                "sha256": "0".repeat(64)
+                            }
+                        ]
+                    })
+                    .to_string(),
+                ),
+                "/plugins/calc-pack.json" => ("application/json", calc_manifest_server.clone()),
+                "/plugins/broken.json" => ("application/json", broken_manifest.clone()),
+                other => panic!("unexpected request path: {other}"),
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.flush().unwrap();
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+    let registry = format!("http://{addr}/registry.json");
+
+    let no_registry = core.execute_line(&ctx, "plugin search");
+    assert!(!no_registry.ok);
+    assert!(
+        no_registry
+            .output
+            .contains("no plugin registry URL configured"),
+        "{}",
+        no_registry.output
+    );
+    let bad_scheme = core.execute_line(&ctx, "plugin search --registry=file:///etc/passwd");
+    assert!(!bad_scheme.ok);
+    assert!(
+        bad_scheme.output.contains("must start with http"),
+        "{}",
+        bad_scheme.output
+    );
+
+    let by_query = core.execute_line(&ctx, &format!("plugin search math --registry={registry}"));
+    assert!(by_query.ok, "{}", by_query.output);
+    assert_eq!(by_query.data["registry_name"], "verify-registry");
+    assert_eq!(by_query.data["registry_total"], 3);
+    assert_eq!(by_query.data["total"], 1);
+    assert_eq!(by_query.data["plugins"][0]["name"], "calc-pack");
+    assert_eq!(by_query.data["plugins"][0]["installed"], false);
+    assert!(
+        by_query.output.contains("calc-pack v1.0.0"),
+        "{}",
+        by_query.output
+    );
+    assert!(
+        by_query.output.contains("[math, tools]"),
+        "{}",
+        by_query.output
+    );
+
+    let by_tag = core.execute_line(
+        &ctx,
+        &format!("plugin search --tag=demo --registry={registry}"),
+    );
+    assert!(by_tag.ok, "{}", by_tag.output);
+    assert_eq!(by_tag.data["total"], 2);
+    assert_eq!(by_tag.data["plugins"][0]["name"], "broken-pack");
+    assert_eq!(by_tag.data["plugins"][1]["name"], "inline-pack");
+
+    let installed = core.execute_line(
+        &ctx,
+        &format!("plugin install calc-pack --registry={registry}"),
+    );
+    assert!(installed.ok, "{}", installed.output);
+    assert_eq!(installed.data["plugin"]["name"], "calc-pack");
+    assert_eq!(installed.data["plugin"]["version"], "1.0.0");
+    assert_eq!(installed.data["plugin"]["source"], "data");
+    assert_eq!(installed.data["sha256_verified"], calc_sha);
+    assert!(
+        installed.data["manifest_url"]
+            .as_str()
+            .unwrap()
+            .ends_with("/plugins/calc-pack.json")
+    );
+    assert_eq!(installed.data["registry_url"], registry);
+    assert!(
+        installed.output.contains("sha256 verified"),
+        "{}",
+        installed.output
+    );
+    let alias = core.execute_line(&ctx, "pack-eval 6*7");
+    assert!(alias.ok, "{}", alias.output);
+    assert_eq!(alias.output, "42");
+
+    let search_again = core.execute_line(
+        &ctx,
+        &format!("plugin search calc-pack --registry={registry}"),
+    );
+    assert!(search_again.ok, "{}", search_again.output);
+    assert_eq!(search_again.data["plugins"][0]["installed"], true);
+    assert!(
+        search_again.output.contains("(installed)"),
+        "{}",
+        search_again.output
+    );
+
+    let inline = core.execute_line(
+        &ctx,
+        &format!("plugin install inline-pack --registry={registry}"),
+    );
+    assert!(inline.ok, "{}", inline.output);
+    assert_eq!(inline.data["plugin"]["name"], "inline-pack");
+    assert!(inline.data.get("sha256_verified").is_none());
+    assert!(inline.data.get("manifest_url").is_none());
+    assert!(
+        inline.output.contains("inline manifest"),
+        "{}",
+        inline.output
+    );
+    let inline_alias = core.execute_line(&ctx, "inline-eval 9*9");
+    assert!(inline_alias.ok, "{}", inline_alias.output);
+    assert_eq!(inline_alias.output, "81");
+
+    let missing = core.execute_line(
+        &ctx,
+        &format!("plugin install missing-pack --registry={registry}"),
+    );
+    assert!(!missing.ok);
+    assert!(
+        missing.output.contains("not found in registry"),
+        "{}",
+        missing.output
+    );
+
+    let broken = core.execute_line(
+        &ctx,
+        &format!("plugin install broken-pack --registry={registry}"),
+    );
+    assert!(!broken.ok);
+    assert!(
+        broken.output.contains("sha256 mismatch"),
+        "{}",
+        broken.output
+    );
+    let plugins = core.execute_line(&ctx, "plugin list");
+    assert!(
+        plugins.output.contains("calc-pack") && plugins.output.contains("inline-pack"),
+        "{}",
+        plugins.output
+    );
+    assert!(
+        !plugins.output.contains("broken-pack"),
+        "{}",
+        plugins.output
+    );
+    let extra_args = core.execute_line(
+        &ctx,
+        &format!("plugin install calc-pack {{}} --registry={registry}"),
+    );
+    assert!(!extra_args.ok);
+    assert!(
+        extra_args.output.contains("accepts only a plugin name"),
+        "{}",
+        extra_args.output
+    );
+
+    server.join().unwrap();
+    core.shutdown().unwrap();
+}

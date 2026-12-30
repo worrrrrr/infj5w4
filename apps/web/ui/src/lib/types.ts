@@ -178,6 +178,28 @@ export type TeamMember = {
 	summary: string;
 };
 
+export type RegistryEntry = {
+	name: string;
+	version: string;
+	description: string;
+	manifest_url?: string | null;
+	sha256?: string | null;
+	tags: string[];
+	author?: string | null;
+	downloads?: number | null;
+	installed: boolean;
+};
+
+export type MarketplaceSearchResult = {
+	registry_url: string;
+	registry_name?: string | null;
+	query?: string | null;
+	tag?: string | null;
+	registry_total: number;
+	total: number;
+	plugins: RegistryEntry[];
+};
+
 export type TeamScratchEntry = {
 	author: string;
 	text: string;

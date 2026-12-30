@@ -121,8 +121,8 @@ fn builtin_specs() -> Vec<CommandSpec> {
         ),
         CommandSpec::new(
             "plugin",
-            "plugin <list|show|enable|disable|install|remove> ...",
-            "Manage command-alias plugins (manifests with commands mapping)",
+            "plugin <list|show|search|enable|disable|install|remove> ...",
+            "Manage command-alias plugins, search a remote registry and install manifests with sha256 verification",
         ),
         CommandSpec::new(
             "session",
@@ -1939,15 +1939,79 @@ impl Core {
                     Err(err) => CommandResponse::err(format!("error: {err}")),
                 }
             }
+            "search" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let query = command.arg(1);
+                match self.plugin_search(query, command.flag("tag"), command.flag("registry")) {
+                    Ok(result) => {
+                        let mut text = format!(
+                            "registry: {} ({} matched / {} total)",
+                            result.registry_url, result.total, result.registry_total
+                        );
+                        for entry in &result.plugins {
+                            let tags = if entry.tags.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" [{}]", entry.tags.join(", "))
+                            };
+                            text.push_str(&format!(
+                                "\n{} v{} — {}{}{}",
+                                entry.name,
+                                entry.version,
+                                entry.description,
+                                tags,
+                                if entry.installed { " (installed)" } else { "" }
+                            ));
+                        }
+                        CommandResponse::ok_data(text, to_value(&result))
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
             "install" => {
                 if let Err(resp) = require(&ctx.principal, Permission::Execute) {
                     return resp;
                 }
                 let Some(first) = command.arg(1) else {
                     return missing_arg(
-                        "plugin install <name> {\"commands\":{\"alias\":\"...\"}} | <plugin.json-or-dir>",
+                        "plugin install <name> {\"commands\":{\"alias\":\"...\"}} | <plugin.json-or-dir> | <name> --registry=url",
                     );
                 };
+                if let Some(registry) = command.flag("registry") {
+                    if command.args.len() > 2 {
+                        return CommandResponse::err(
+                            "plugin install --registry accepts only a plugin name (the manifest comes from the registry)",
+                        );
+                    }
+                    return match self.install_plugin_from_registry(
+                        first,
+                        Some(registry),
+                        command.flag_bool("force"),
+                    ) {
+                        Ok(result) => CommandResponse::ok_data(
+                            format!(
+                                "installed plugin '{}' v{} from registry ({} command alias{}, {})",
+                                result.plugin.name,
+                                result.plugin.version,
+                                result.plugin.commands.len(),
+                                if result.plugin.commands.len() == 1 {
+                                    ""
+                                } else {
+                                    "es"
+                                },
+                                if result.sha256_verified.is_some() {
+                                    "sha256 verified"
+                                } else {
+                                    "inline manifest"
+                                }
+                            ),
+                            to_value(&result),
+                        ),
+                        Err(err) => CommandResponse::err(format!("error: {err}")),
+                    };
+                }
                 let manifest_json = if command.args.len() >= 3 {
                     Some(command.args[2..].join(" "))
                 } else {
@@ -1987,7 +2051,7 @@ impl Core {
                 }
             }
             other => CommandResponse::err(format!(
-                "unknown plugin action '{other}'. usage: plugin <list|show|enable|disable|install|remove> ..."
+                "unknown plugin action '{other}'. usage: plugin <list|show|search|enable|disable|install|remove> ..."
             )),
         }
     }

@@ -1,7 +1,12 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { errorText, executeCommand, quoteArg } from '#lib/api.ts';
-	import type { PluginInfo, SkillInfo } from '#lib/types.ts';
+	import type {
+		MarketplaceSearchResult,
+		PluginInfo,
+		RegistryEntry,
+		SkillInfo
+	} from '#lib/types.ts';
 
 	let {
 		session = 'web',
@@ -20,6 +25,69 @@
 	let pluginManifest = $state(
 		'{\n  "description": "Example command plugin",\n  "commands": {\n    "quickmath": "run math.evaluate expression=6*7"\n  }\n}'
 	);
+	let registryUrl = $state('');
+	let marketQuery = $state('');
+	let marketBusy = $state(false);
+	let marketError = $state<string | null>(null);
+	let marketNotice = $state<string | null>(null);
+	let marketMeta = $state('');
+	let marketResults = $state<RegistryEntry[]>([]);
+
+	async function searchMarketplace(): Promise<void> {
+		const registry = registryUrl.trim();
+		if (!registry || marketBusy) {
+			if (!registry) marketError = 'กรุณาใส่ registry URL';
+			return;
+		}
+		marketBusy = true;
+		marketError = null;
+		marketNotice = null;
+		try {
+			const query = marketQuery.trim();
+			const line = `plugin search${query ? ` ${quoteArg(query)}` : ''} --registry=${quoteArg(registry)}`;
+			const response = await executeCommand(line);
+			if (!response.ok || !response.data || typeof response.data !== 'object') {
+				marketError = response.output || 'ค้นหา plugin ใน registry ไม่สำเร็จ';
+				marketResults = [];
+				marketMeta = '';
+				return;
+			}
+			const result = response.data as MarketplaceSearchResult;
+			marketResults = result.plugins ?? [];
+			marketMeta = `${result.registry_name ?? result.registry_url} — ${result.total}/${result.registry_total} plugin(s)`;
+		} catch (err) {
+			marketError = errorText(err);
+		} finally {
+			marketBusy = false;
+		}
+	}
+
+	async function installFromMarketplace(entry: RegistryEntry): Promise<void> {
+		const registry = registryUrl.trim();
+		if (!registry || marketBusy) return;
+		marketBusy = true;
+		marketError = null;
+		marketNotice = null;
+		try {
+			const response = await executeCommand(
+				`plugin install ${quoteArg(entry.name)} --registry=${quoteArg(registry)}`
+			);
+			if (!response.ok) {
+				marketError = response.output || `ติดตั้ง ${entry.name} จาก registry ไม่สำเร็จ`;
+				return;
+			}
+			marketNotice = response.output;
+			marketResults = marketResults.map((item) =>
+				item.name === entry.name ? { ...item, installed: true } : item
+			);
+			await loadAll();
+			await onrefresh?.();
+		} catch (err) {
+			marketError = errorText(err);
+		} finally {
+			marketBusy = false;
+		}
+	}
 
 	async function loadAll(): Promise<void> {
 		if (loading) return;
@@ -286,6 +354,82 @@
 			{busy ? '…' : 'Install plugin'}
 		</button>
 	</div>
+</div>
+
+<div class="panel-card marketplace-card">
+	<div class="panel-label">Plugin marketplace (remote registry)</div>
+	<div class="panel-row">
+		<input
+			type="text"
+			class="panel-input mono"
+			bind:value={registryUrl}
+			placeholder="https://registry.example/plugins.json"
+			aria-label="Plugin registry URL"
+		/>
+	</div>
+	<div class="panel-row" style="margin-top: 6px">
+		<input
+			type="text"
+			class="panel-input mono"
+			bind:value={marketQuery}
+			placeholder="search query (optional)"
+			aria-label="Plugin search query"
+			onkeydown={(event) => {
+				if (event.key === 'Enter') {
+					event.preventDefault();
+					void searchMarketplace();
+				}
+			}}
+		/>
+		<button
+			type="button"
+			class="panel-btn marketplace-search"
+			disabled={marketBusy || !registryUrl.trim()}
+			aria-label="Search plugins"
+			onclick={() => void searchMarketplace()}
+		>
+			{marketBusy ? '…' : 'Search'}
+		</button>
+	</div>
+	{#if marketError}
+		<p class="files-error small" role="alert">{marketError}</p>
+	{/if}
+	{#if marketNotice}
+		<p class="muted small market-notice" style="margin: 6px 0 0">{marketNotice}</p>
+	{/if}
+	{#if marketMeta}
+		<div class="subagent-meta mono market-meta" style="margin-top: 6px">{marketMeta}</div>
+	{/if}
+	{#if marketResults.length > 0}
+		<div class="subagent-list" aria-label="Marketplace results">
+			{#each marketResults as entry (entry.name)}
+				<div class="subagent-item marketplace-item">
+					<div class="subagent-top">
+						<span class="subagent-goal">{entry.name}</span>
+						<span class="badge">v{entry.version}</span>
+						{#if entry.installed}
+							<span class="badge badge-good">installed</span>
+						{/if}
+					</div>
+					<div class="subagent-meta">{entry.description || '(no description)'}</div>
+					{#if entry.tags && entry.tags.length > 0}
+						<div class="subagent-meta mono">tags: {entry.tags.join(', ')}</div>
+					{/if}
+					<div class="panel-row" style="margin-top: 6px">
+						<button
+							type="button"
+							class="panel-btn marketplace-install"
+							disabled={marketBusy || entry.installed}
+							aria-label={`Install marketplace plugin ${entry.name}`}
+							onclick={() => void installFromMarketplace(entry)}
+						>
+							{entry.installed ? 'Installed' : 'Install'}
+						</button>
+					</div>
+				</div>
+			{/each}
+		</div>
+	{/if}
 </div>
 
 <div class="panel-card">

@@ -57,6 +57,51 @@ const mockProvider = createServer((req, res) => {
       res.end(artifact);
       return;
     }
+    if (req.method === 'GET' && req.url === '/plugins/math-pack.json') {
+      const manifest =
+        '{"name":"math-pack","version":"1.0.0","description":"Marketplace math helper","commands":{"pack-eval":"run math.evaluate expression={args}"}}';
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(manifest);
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/plugins/bad-pack.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        '{"name":"bad-pack","version":"1.0.0","description":"Tampered","commands":{"badeval":"run math.evaluate expression=1"}}'
+      );
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/plugin-registry.json') {
+      const manifest =
+        '{"name":"math-pack","version":"1.0.0","description":"Marketplace math helper","commands":{"pack-eval":"run math.evaluate expression={args}"}}';
+      const sha = createHash('sha256').update(manifest).digest('hex');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          name: 'verify-registry',
+          version: '1.0.0',
+          plugins: [
+            {
+              name: 'math-pack',
+              version: '1.0.0',
+              description: 'Marketplace math helper',
+              tags: ['math'],
+              manifest_url: '/plugins/math-pack.json',
+              sha256: sha
+            },
+            {
+              name: 'bad-pack',
+              version: '1.0.0',
+              description: 'Tampered checksum',
+              tags: ['demo'],
+              manifest_url: '/plugins/bad-pack.json',
+              sha256: '0'.repeat(64)
+            }
+          ]
+        })
+      );
+      return;
+    }
     if (req.method === 'GET' && req.url === '/release.json') {
       const artifact = Buffer.from('WOR update artifact\n');
       const sha = createHash('sha256').update(artifact).digest('hex');
@@ -1710,6 +1755,54 @@ async function main() {
       'plugin remove deletes the manifest and alias',
       pluginRemove.ok && pluginRemove.data?.removed === true && !pluginAfterRemove.ok,
       pluginRemove.output
+    );
+
+    // Plugin marketplace: search a remote registry, install with sha256
+    // verification, execute the installed alias and reject a tampered manifest.
+    const pluginRegistryUrl = `http://127.0.0.1:${providerPort}/plugin-registry.json`;
+    const marketSearch = await command(`plugin search math --registry=${pluginRegistryUrl}`);
+    check(
+      'plugin search filters a remote registry by query and reports installed state',
+      marketSearch.ok &&
+        marketSearch.data?.registry_name === 'verify-registry' &&
+        marketSearch.data?.registry_total === 2 &&
+        marketSearch.data?.total === 1 &&
+        marketSearch.data?.plugins?.[0]?.name === 'math-pack' &&
+        marketSearch.data?.plugins?.[0]?.installed === false &&
+        marketSearch.output.includes('math-pack v1.0.0') &&
+        marketSearch.output.includes('[math]'),
+      marketSearch.output.split('\n').slice(0, 2).join(' | ')
+    );
+    const marketInstall = await command(
+      `plugin install math-pack --registry=${pluginRegistryUrl}`
+    );
+    const marketAlias = await command('pack-eval 6*7');
+    const marketSearchAfter = await command(`plugin search math-pack --registry=${pluginRegistryUrl}`);
+    check(
+      'plugin install --registry verifies sha256, installs the manifest and runs its alias',
+      marketInstall.ok &&
+        marketInstall.data?.plugin?.name === 'math-pack' &&
+        marketInstall.data?.plugin?.source === 'data' &&
+        /^[0-9a-f]{64}$/.test(String(marketInstall.data?.sha256_verified)) &&
+        String(marketInstall.data?.manifest_url).endsWith('/plugins/math-pack.json') &&
+        marketInstall.output.includes('sha256 verified') &&
+        marketAlias.ok &&
+        marketAlias.output === '42' &&
+        marketSearchAfter.ok &&
+        marketSearchAfter.data?.plugins?.[0]?.installed === true,
+      `${marketInstall.output.slice(0, 80)} alias=${marketAlias.output}`
+    );
+    const marketBad = await command(
+      `plugin install bad-pack --registry=${pluginRegistryUrl}`
+    );
+    const marketList = await command('plugin list');
+    check(
+      'plugin install --registry rejects a sha256 mismatch and leaves the plugin uninstalled',
+      !marketBad.ok &&
+        /sha256 mismatch/.test(marketBad.output) &&
+        !marketList.output.includes('bad-pack') &&
+        !(await command('badeval')).ok,
+      marketBad.output.slice(0, 110)
     );
 
     // MCP servers / connectors: add/list/test/tools/call/disable/remove.

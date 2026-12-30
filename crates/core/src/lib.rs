@@ -16,6 +16,7 @@ mod error;
 mod external;
 pub mod feedback;
 pub mod git;
+pub mod marketplace;
 pub mod mcp;
 pub mod permissions;
 pub mod plugins;
@@ -1259,6 +1260,40 @@ impl Core {
     pub fn plugins(&self, root: Option<&str>) -> Vec<plugins::PluginInfo> {
         let state = lock_mutex(&self.inner.plugins_state).clone();
         plugins::discover(&self.inner.data_dir, root, &state)
+    }
+
+    /// Search a remote plugin registry, marking already-installed plugins.
+    pub fn plugin_search(
+        &self,
+        query: Option<&str>,
+        tag: Option<&str>,
+        registry: Option<&str>,
+    ) -> Result<marketplace::MarketplaceSearchResult, String> {
+        let installed: Vec<String> = self
+            .plugins(None)
+            .into_iter()
+            .map(|item| item.name)
+            .collect();
+        marketplace::search(query, tag, registry, &installed)
+    }
+
+    /// Install a plugin listed in a remote registry (manifest URL + optional
+    /// SHA-256 verification), then install its manifest locally.
+    pub fn install_plugin_from_registry(
+        &self,
+        name: &str,
+        registry: Option<&str>,
+        force: bool,
+    ) -> Result<marketplace::MarketplaceInstall, String> {
+        let prepared = marketplace::prepare_install(name, registry)?;
+        let plugin =
+            self.install_plugin(&prepared.manifest.name, Some(&prepared.raw_manifest), force)?;
+        Ok(marketplace::MarketplaceInstall {
+            plugin,
+            registry_url: prepared.registry_url,
+            manifest_url: prepared.manifest_url,
+            sha256_verified: prepared.sha256_verified,
+        })
     }
 
     pub fn install_plugin(

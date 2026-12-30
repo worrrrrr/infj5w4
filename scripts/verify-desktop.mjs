@@ -6,6 +6,7 @@
 // against the built workspace UI (chat, plan review, automations, files,
 // reading).
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import {
   mkdtempSync,
@@ -188,6 +189,44 @@ function startMockProvider(port) {
             send({ jsonrpc: '2.0', id: rpc.id ?? null, error: { code: -32601, message: 'not found' } });
           }
         });
+        return;
+      }
+      if (req.method === 'GET' && req.url === '/plugins/ui-math-pack.json') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          '{"name":"ui-math-pack","version":"1.0.0","description":"UI marketplace math","commands":{"uimath":"run math.evaluate expression=6*7"}}'
+        );
+        return;
+      }
+      if (req.method === 'GET' && req.url === '/plugin-registry.json') {
+        const manifest =
+          '{"name":"ui-math-pack","version":"1.0.0","description":"UI marketplace math","commands":{"uimath":"run math.evaluate expression=6*7"}}';
+        const sha = createHash('sha256').update(manifest).digest('hex');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            name: 'UI Registry',
+            version: '1.0.0',
+            plugins: [
+              {
+                name: 'ui-math-pack',
+                version: '1.0.0',
+                description: 'UI marketplace math',
+                tags: ['math'],
+                manifest_url: '/plugins/ui-math-pack.json',
+                sha256: sha
+              },
+              {
+                name: 'ui-other-pack',
+                version: '0.1.0',
+                description: 'Other plugin',
+                tags: ['other'],
+                manifest_url: '/plugins/ui-math-pack.json',
+                sha256: sha
+              }
+            ]
+          })
+        );
         return;
       }
       if (req.method === 'GET' && req.url === '/release.json') {
@@ -963,6 +1002,50 @@ async function runUiTests(desktopUrl, mcpUrl) {
       'headless UI: Plugins tab installs a manifest and lists its command aliases',
       typeof pluginListed === 'string' && pluginListed.includes('quickmath'),
       String(pluginListed || '').split('\n')[0]
+    );
+    // Marketplace: search the mock registry and install a verified plugin.
+    await fill('[aria-label="Plugin registry URL"]', `${new URL(mcpUrl).origin}/plugin-registry.json`);
+    await fill('[aria-label="Plugin search query"]', 'math');
+    await sleep(100);
+    await click('[aria-label="Search plugins"]');
+    const marketListed = await waitFor(
+      `(() => {
+        const item = Array.from(document.querySelectorAll('.marketplace-item')).find((node) =>
+          node.innerText.includes('ui-math-pack')
+        );
+        const meta = document.querySelector('.market-meta')?.innerText || '';
+        return item && item.innerText.includes('v1.0.0') && meta.includes('UI Registry') && meta.includes('1/2')
+          ? { item: item.innerText.slice(0, 120), meta }
+          : false;
+      })()`,
+      'marketplace search results',
+      15000
+    );
+    await click('[aria-label="Install marketplace plugin ui-math-pack"]');
+    const marketInstalled = await waitFor(
+      `(() => {
+        const item = Array.from(document.querySelectorAll('.plugin-item')).find((node) =>
+          node.innerText.includes('ui-math-pack')
+        );
+        const notice = document.querySelector('.market-notice')?.innerText || '';
+        const result = Array.from(document.querySelectorAll('.marketplace-item')).find((node) =>
+          node.innerText.includes('ui-math-pack')
+        );
+        return item &&
+          item.innerText.includes('uimath') &&
+          notice.includes('sha256 verified') &&
+          result &&
+          result.innerText.includes('installed')
+          ? { item: item.innerText.slice(0, 100), notice: notice.slice(0, 80) }
+          : false;
+      })()`,
+      'marketplace plugin installed',
+      15000
+    );
+    check(
+      'headless UI: Plugins tab searches a registry and installs a verified marketplace plugin',
+      Boolean(marketListed && marketInstalled),
+      String(marketInstalled?.notice || '')
     );
     // Run the plugin-defined command alias from the Command tab.
     await clickByText('.rail', '[role="tab"]', 'Command');
