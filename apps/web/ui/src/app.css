@@ -183,7 +183,7 @@ header.top .spacer {
 	background: rgba(248, 81, 73, 0.1);
 }
 
-nav.tabs {
+[data-slot="tabs-list"].tabs {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 4px;
@@ -196,27 +196,39 @@ nav.tabs {
 	max-width: 100%;
 }
 
-nav.tabs button {
+[data-slot="tabs-tab"] {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
 	border: 1px solid transparent;
 	background: transparent;
 	color: var(--text-muted);
 	padding: 7px 13px;
 	border-radius: 9px;
 	font-weight: 600;
+	line-height: 1.35;
 	transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
-nav.tabs button:hover:not(.active) {
+[data-slot="tabs-tab"]:hover:not([data-selected]) {
 	color: var(--text);
 	background: rgba(148, 163, 184, 0.09);
 	border-color: transparent;
 }
 
-nav.tabs button.active {
+[data-slot="tabs-tab"][data-selected] {
 	color: #fff;
 	background: linear-gradient(135deg, #2f7df6, #6d5dfc);
 	border-color: rgba(255, 255, 255, 0.16);
 	box-shadow: 0 4px 14px rgba(79, 120, 255, 0.28);
+}
+
+[data-slot="tabs-tab"] .tab-count {
+	font-size: 11px;
+	padding: 1px 6px;
+	border-radius: 999px;
+	background: rgba(255, 255, 255, 0.14);
+	color: inherit;
 }
 
 .card {
@@ -397,6 +409,7 @@ ul.plain li {
 .reading-form [data-slot="date-input"],
 .reading-form [data-slot="time-input"],
 .reading-form [data-slot="autocomplete-input"],
+.reading-form [data-slot="combobox-input"],
 .reading-form [data-slot="select-trigger"] {
 	width: 100%;
 	min-height: 42px;
@@ -433,12 +446,100 @@ ul.plain li {
 	color: var(--text-muted);
 }
 
-.reading-form [data-slot="autocomplete"] {
+.reading-form [data-slot="autocomplete"],
+.reading-form [data-slot="combobox"] {
 	width: 100%;
 }
 
-.reading-form [data-slot="autocomplete-input"] {
+.reading-form [data-slot="autocomplete-input"],
+.reading-form [data-slot="combobox-input"] {
 	width: 100%;
+}
+
+.reading-form .combobox-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin-bottom: 5px;
+}
+
+.reading-form [data-slot="combobox-label"] {
+	color: var(--text-muted);
+	font-size: 12px;
+	font-weight: 600;
+	letter-spacing: 0.02em;
+}
+
+.reading-form .combobox-row {
+	position: relative;
+	display: flex;
+	align-items: center;
+}
+
+.reading-form .combobox-row [data-slot="combobox-input"] {
+	padding-right: 34px;
+}
+
+.reading-form [data-slot="combobox-trigger"] {
+	position: absolute;
+	right: 5px;
+	top: 50%;
+	transform: translateY(-50%);
+	width: 28px;
+	height: 28px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: 7px;
+	color: var(--text-muted);
+	background: transparent;
+	border: 0;
+	cursor: pointer;
+}
+
+.reading-form [data-slot="combobox-trigger"]:hover {
+	color: var(--text);
+	background: rgba(148, 163, 184, 0.12);
+}
+
+.reading-form [data-slot="combobox-content"] {
+	z-index: 60;
+	background: #121a26;
+	border: 1px solid var(--border);
+	border-radius: 12px;
+	box-shadow: var(--ui-shadow);
+	padding: 5px;
+	max-height: min(360px, var(--available-height, 360px));
+	overflow: auto;
+	width: var(--anchor-width, 320px);
+}
+
+.reading-form [data-slot="combobox-item"] {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	border-radius: 8px;
+	padding: 8px 10px;
+	cursor: pointer;
+}
+
+.reading-form [data-slot="combobox-item"][data-highlighted] {
+	background: rgba(79, 140, 255, 0.16);
+}
+
+.reading-form [data-slot="combobox-item"][data-selected] {
+	color: #a9c9ff;
+	font-weight: 600;
+}
+
+.reading-form [data-slot="combobox-item-indicator"] {
+	margin-left: auto;
+	color: var(--accent);
+}
+
+.reading-form [data-slot="combobox-empty"] {
+	padding: 10px;
+	color: var(--text-muted);
 }
 
 .reading-form [data-slot="date-input"]:focus-within,
@@ -452,6 +553,7 @@ ul.plain li {
 }
 
 .reading-form [data-slot="autocomplete-content"],
+.reading-form [data-slot="combobox-content"],
 .reading-form [data-slot="select-content"] {
 	z-index: 60;
 	background: #121a26;
@@ -464,6 +566,7 @@ ul.plain li {
 }
 
 .reading-form [data-slot="autocomplete-item"],
+.reading-form [data-slot="combobox-item"],
 .reading-form [data-slot="select-item"] {
 	border-radius: 8px;
 	padding: 8px 10px;
@@ -471,6 +574,7 @@ ul.plain li {
 }
 
 .reading-form [data-slot="autocomplete-item"][data-highlighted],
+.reading-form [data-slot="combobox-item"][data-highlighted],
 .reading-form [data-slot="select-item"][data-highlighted] {
 	background: rgba(79, 140, 255, 0.16);
 }
@@ -480,7 +584,8 @@ ul.plain li {
 	font-weight: 600;
 }
 
-.reading-form [data-slot="autocomplete-empty"] {
+.reading-form [data-slot="autocomplete-empty"],
+.reading-form [data-slot="combobox-empty"] {
 	padding: 10px;
 	color: var(--text-muted);
 }

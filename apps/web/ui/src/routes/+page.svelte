@@ -31,18 +31,20 @@
 		type WorStatus
 	} from '#lib/api.ts';
 	import { CITIES } from '#lib/cities.ts';
-	import {
-		Autocomplete,
-		AutocompleteContent,
-		AutocompleteEmpty,
-		AutocompleteInput,
-		AutocompleteItem,
-		AutocompleteLabel,
-		AutocompleteList,
-		createAutocompleteController
-	} from '@ui-sdk/svelte/autocomplete';
 	import { Button } from '@ui-sdk/svelte/button';
 	import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/svelte/collapsible';
+	import {
+		Combobox,
+		ComboboxContent,
+		ComboboxEmpty,
+		ComboboxInput,
+		ComboboxItem,
+		ComboboxItemIndicator,
+		ComboboxLabel,
+		ComboboxList,
+		ComboboxTrigger,
+		createComboboxController
+	} from '@ui-sdk/svelte/combobox';
 	import { createDateInputController, DateInput } from '@ui-sdk/svelte/date-input';
 	import { Field, FieldLabel } from '@ui-sdk/svelte/field';
 	import {
@@ -53,6 +55,7 @@
 		SelectValue
 	} from '@ui-sdk/svelte/select';
 	import { Switch, SwitchThumb } from '@ui-sdk/svelte/switch';
+	import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/svelte/tabs';
 	import { createTimeInputController, TimeInput } from '@ui-sdk/svelte/time-input';
 
 	type TabId =
@@ -124,7 +127,12 @@
 	let readingError = $state<string | null>(null);
 	const readingDateController = createDateInputController();
 	const readingTimeController = createTimeInputController();
-	const readingCityController = createAutocompleteController();
+	const readingCityController = createComboboxController<string>();
+
+	function cityLabel(value: string): string {
+		const city = CITIES.find((item) => item.th === value);
+		return city ? `${city.th} (${city.en})` : value;
+	}
 
 	const genderItems = [
 		{ value: 'male', label: 'ชาย' },
@@ -401,16 +409,17 @@
 		<button onclick={onRefresh} disabled={loading}>Refresh</button>
 	</header>
 
-	<nav class="tabs" aria-label="Sections">
-		{#each TABS as item (item.id)}
-			<button class={{ active: tab === item.id }} onclick={() => (tab = item.id)}>
-				{item.label}
-				{#if item.id === 'tasks' && tasks.length > 0}
-					<span class="muted">({tasks.length})</span>
-				{/if}
-			</button>
-		{/each}
-	</nav>
+	<Tabs bind:value={tab}>
+		<TabsList class="tabs" aria-label="Sections">
+			{#each TABS as item (item.id)}
+				<TabsTab value={item.id}>
+					{item.label}
+					{#if item.id === 'tasks' && tasks.length > 0}
+						<span class="tab-count">{tasks.length}</span>
+					{/if}
+				</TabsTab>
+			{/each}
+		</TabsList>
 
 	{#if error}
 		<div class="banner-error" role="alert">{error}</div>
@@ -419,7 +428,7 @@
 		<div class="banner-info">{notice}</div>
 	{/if}
 
-	{#if tab === 'overview'}
+	<TabsPanel value="overview">
 		<section>
 			<div class="card">
 				<h2>System</h2>
@@ -556,7 +565,8 @@
 				</div>
 			</div>
 		</section>
-	{:else if tab === 'reading'}
+	</TabsPanel>
+	<TabsPanel value="reading">
 		<section>
 			<div class="card">
 				<h2>ดูดวง / Detailed Reading</h2>
@@ -591,30 +601,37 @@
 							/>
 						</Field>
 						<div class="reading-city">
-							<Autocomplete
+							<Combobox
 								bind:value={readingCity}
 								controller={readingCityController}
-								openOnFocus
-								filter="fuzzy"
+								allowCustomValue
+								autoHighlight="always"
+								itemToLabel={cityLabel}
 							>
-								<AutocompleteLabel>เมือง/จังหวัดที่เกิด</AutocompleteLabel>
-								<AutocompleteInput placeholder="เช่น ยะลา, Bangkok, Tokyo, London, New York" />
-								<AutocompleteContent>
-									<AutocompleteEmpty>ไม่พบเมืองในรายการ — ลองพิมพ์ชื่อไทยหรืออังกฤษ</AutocompleteEmpty>
-									<AutocompleteList>
+								<div class="combobox-head">
+									<ComboboxLabel>เมือง/จังหวัดที่เกิด</ComboboxLabel>
+								</div>
+								<div class="combobox-row">
+									<ComboboxInput placeholder="ค้นหาเมือง เช่น ยะลา, Bangkok, Tokyo, London" />
+									<ComboboxTrigger aria-label="แสดงรายการเมือง" />
+								</div>
+								<ComboboxContent>
+									<ComboboxEmpty>ไม่พบเมืองในรายการ — พิมพ์ชื่อเมืองแล้วกด Enter ได้เลย</ComboboxEmpty>
+									<ComboboxList>
 										{#each CITIES as city (`${city.en}-${city.country}`)}
-											<AutocompleteItem
+											<ComboboxItem
 												value={city.th}
 												label={`${city.th} (${city.en})`}
 												keywords={[city.en, city.country]}
 											>
 												{city.th}
 												<span class="muted small"> · {city.en}, {city.country}</span>
-											</AutocompleteItem>
+												<ComboboxItemIndicator />
+											</ComboboxItem>
 										{/each}
-									</AutocompleteList>
-								</AutocompleteContent>
-							</Autocomplete>
+									</ComboboxList>
+								</ComboboxContent>
+							</Combobox>
 						</div>
 						<Field>
 							<FieldLabel>เพศ</FieldLabel>
@@ -697,7 +714,8 @@
 				{/each}
 			{/if}
 		</section>
-	{:else if tab === 'backends'}
+	</TabsPanel>
+	<TabsPanel value="backends">
 		<section class="card">
 			<h2>Backends</h2>
 			{#if backends.length === 0}
@@ -752,7 +770,8 @@
 				</div>
 			{/if}
 		</section>
-	{:else if tab === 'capabilities'}
+	</TabsPanel>
+	<TabsPanel value="capabilities">
 		<section class="card">
 			<h2>Capabilities</h2>
 			{#if capabilities.length === 0}
@@ -798,7 +817,8 @@
 				</div>
 			{/if}
 		</section>
-	{:else if tab === 'tasks'}
+	</TabsPanel>
+	<TabsPanel value="tasks">
 		<section>
 			<div class="card">
 				<h2>Submit task</h2>
@@ -940,7 +960,8 @@
 				</div>
 			{/if}
 		</section>
-	{:else if tab === 'events'}
+	</TabsPanel>
+	<TabsPanel value="events">
 		<section class="card">
 			<h2>Events</h2>
 			{#if events.length === 0}
@@ -970,7 +991,8 @@
 				</div>
 			{/if}
 		</section>
-	{:else if tab === 'command'}
+	</TabsPanel>
+	<TabsPanel value="command">
 		<section>
 			<div class="card">
 				<h2>Command</h2>
@@ -1023,7 +1045,8 @@
 				</div>
 			{/if}
 		</section>
-	{:else if tab === 'agent'}
+	</TabsPanel>
+	<TabsPanel value="agent">
 		<section>
 			<div class="card">
 				<h2>Agent</h2>
@@ -1158,7 +1181,8 @@
 				</div>
 			{/if}
 		</section>
-	{/if}
+	</TabsPanel>
+	</Tabs>
 
 	<footer class="card" style="margin-top: 20px">
 		<div class="row">

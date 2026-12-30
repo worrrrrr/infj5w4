@@ -195,11 +195,21 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 	headers.set('Accept', 'application/json');
 	if (init.body !== undefined) headers.set('Content-Type', 'application/json');
 	if (authToken) headers.set('Authorization', `Bearer ${authToken}`);
-	let response: Response;
-	try {
-		response = await fetch(path, { ...init, headers });
-	} catch (err) {
-		throw new ApiError(0, 'network_error', `Cannot reach the WOR server: ${String(err)}`);
+	let response: Response | undefined;
+	let lastError: unknown;
+	for (let attempt = 0; attempt < 2; attempt += 1) {
+		try {
+			response = await fetch(path, { ...init, headers });
+			break;
+		} catch (err) {
+			lastError = err;
+			if (attempt === 0) {
+				await new Promise((resolve) => setTimeout(resolve, 120));
+			}
+		}
+	}
+	if (!response) {
+		throw new ApiError(0, 'network_error', `Cannot reach the WOR server: ${String(lastError)}`);
 	}
 	const text = await response.text();
 	let body: unknown = null;
