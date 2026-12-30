@@ -1,9 +1,9 @@
 [package]
-name = "wor-desktop-app"
+name = "wor-desktop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "WOR native desktop application"
+description = "WOR native desktop application (eframe/egui)"
 
 [[bin]]
 name = "wor-desktop"
@@ -11,9 +11,12 @@ path = "src/main.rs"
 
 [dependencies]
 wor-core.workspace = true
+wor-model.workspace = true
+wor-command.workspace = true
 wor-agent.workspace = true
+wor-event.workspace = true
 wor-config.workspace = true
-wor-desktop = { path = "../../crates/desktop" }
+eframe.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

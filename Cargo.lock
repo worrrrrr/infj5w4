@@ -3190,18 +3190,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wor-desktop-app"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "tempfile",
- "wor-agent",
- "wor-config",
- "wor-core",
- "wor-desktop",
-]
-
-[[package]]
 name = "wor-event"
 version = "0.1.0"
 dependencies = [

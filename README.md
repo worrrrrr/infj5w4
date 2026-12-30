@@ -30,11 +30,10 @@ WOR is a modular, local-first orchestration system written in Rust. It combines 
 | `crates/core` | `wor-core` | Registry, scheduler, routing, commands and system API |
 | `crates/agent` | `wor-agent` | Goal planning and execution layer |
 | `crates/console` | `wor-console` | Interactive terminal UI and scripted console |
-| `crates/desktop` | `wor-desktop` | Native desktop UI library (eframe/egui) |
 | `apps/cli` | `wor-cli` | `wor` CLI/TUI/server command and `wor-worker` backend process |
 | `apps/web` | `wor-web` | `wor-server` HTTP/JSON server and static host for the web UI |
 | `apps/web/ui` | `wor-ui` | SvelteKit single-page web UI |
-| `apps/desktop` | `wor-desktop-app` | `wor-desktop` native application binary |
+| `apps/desktop` | `wor-desktop` | `wor-desktop` native application (library + binary, eframe/egui) |
 
 ## Requirements
 
@@ -107,13 +106,13 @@ npm run dev
 ### Desktop app
 
 ```sh
-cargo run -p wor-desktop-app --bin wor-desktop
+cargo run -p wor-desktop --bin wor-desktop
 ```
 
 For a headless startup check (no window or display server required):
 
 ```sh
-cargo run -p wor-desktop-app --bin wor-desktop -- --check --json
+cargo run -p wor-desktop --bin wor-desktop -- --check --json
 ```
 
 ## Built-in capabilities
