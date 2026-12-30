@@ -16,7 +16,7 @@ uuid = { version = "1.30.0", features = ["v4"] }
 redb = "5.0.1"
 sha2 = "0.11.3"
 crossterm = "0.29.0"
-eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
 tempfile = "3.27.0"
 
 wor-model = { path = "crates/model" }
