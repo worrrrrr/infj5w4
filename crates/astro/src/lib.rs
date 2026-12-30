@@ -18,6 +18,7 @@
 pub mod bazi;
 pub mod engine;
 pub mod humandesign;
+pub mod reading;
 pub mod vedic;
 pub mod western;
 
@@ -43,9 +44,16 @@ pub const CAP_WESTERN: &str = "astro.western";
 pub const CAP_VEDIC: &str = "astro.vedic";
 pub const CAP_BAZI: &str = "astro.bazi";
 pub const CAP_HUMANDESIGN: &str = "astro.humandesign";
+pub const CAP_READING: &str = "astro.reading";
 
 const BASIC_CAPABILITIES: [&str; 4] = [CAP_SUN, CAP_MOON, CAP_PLANETS, CAP_CHART];
-const DETAILED_CAPABILITIES: [&str; 4] = [CAP_WESTERN, CAP_VEDIC, CAP_BAZI, CAP_HUMANDESIGN];
+const DETAILED_CAPABILITIES: [&str; 5] = [
+    CAP_WESTERN,
+    CAP_VEDIC,
+    CAP_BAZI,
+    CAP_HUMANDESIGN,
+    CAP_READING,
+];
 
 /// Embedded astrology backend.
 pub struct AstroBackend {
@@ -70,6 +78,7 @@ impl AstroBackend {
                     CAP_VEDIC,
                     CAP_BAZI,
                     CAP_HUMANDESIGN,
+                    CAP_READING,
                 ]
                 .into_iter()
                 .map(|c| Capability::new(c).expect("valid built-in capability"))
@@ -119,12 +128,22 @@ impl Backend for AstroBackend {
                 CAP_HUMANDESIGN => {
                     humandesign::compute(&reading.moment, reading.latitude, reading.longitude)
                 }
+                CAP_READING => reading::compute(
+                    &reading.moment,
+                    reading.latitude,
+                    reading.longitude,
+                    reading.longitude_opt,
+                    &task.input,
+                ),
                 _ => unreachable!("detailed capability validated above"),
             }
             .map_err(BackendError::invalid_input)?;
             let mut value = value;
             if reading.location_assumed
-                && matches!(capability, CAP_VEDIC | CAP_WESTERN | CAP_HUMANDESIGN)
+                && matches!(
+                    capability,
+                    CAP_VEDIC | CAP_WESTERN | CAP_HUMANDESIGN | CAP_READING
+                )
                 && let Some(location) = value.get_mut("location").and_then(Value::as_object_mut)
             {
                 location.insert("assumed".into(), Value::Bool(true));
@@ -340,6 +359,7 @@ mod tests {
                 CAP_VEDIC,
                 CAP_BAZI,
                 CAP_HUMANDESIGN,
+                CAP_READING,
             ]
         );
         assert_eq!(backend.health().state, wor_model::HealthState::Healthy);
@@ -587,6 +607,41 @@ mod tests {
         let gate = humandesign::gate_at(302.0);
         assert_eq!(gate.gate, 41);
         assert_eq!(gate.line, 1);
+    }
+
+    #[test]
+    fn computes_combined_detailed_reading() {
+        let backend = AstroBackend::new();
+        let output = backend
+            .execute(&task(
+                CAP_READING,
+                json!({
+                    "date": "1990-05-15T14:30:00+07:00",
+                    "gender": "male",
+                    "latitude": 13.75,
+                    "longitude": 100.5
+                }),
+            ))
+            .unwrap();
+        assert_eq!(output["system"], "reading");
+        let sections = output["sections"].as_array().unwrap();
+        assert_eq!(sections.len(), 4);
+        assert!(sections.iter().all(|s| s["title"].is_string()));
+        assert!(
+            sections
+                .iter()
+                .all(|s| s["details"].as_array().unwrap().len() >= 4)
+        );
+        assert!(
+            output["overview"]
+                .as_str()
+                .unwrap()
+                .contains("ภาพรวมดวงชะตา")
+        );
+        assert_eq!(output["charts"]["bazi"]["system"], "bazi");
+        assert_eq!(output["charts"]["western"]["system"], "western");
+        assert_eq!(output["charts"]["vedic"]["system"], "vedic");
+        assert_eq!(output["charts"]["humandesign"]["system"], "humandesign");
     }
 
     #[test]

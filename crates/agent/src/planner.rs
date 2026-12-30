@@ -304,6 +304,12 @@ fn astro_capability(clause_lower: &str) -> Option<&'static str> {
     let chart_words = ["chart", "natal", "birth"];
     let vedic_words = ["vedic", "jyotish", "nakshatra", "dasha", "sidereal"];
     let western_words = ["western"];
+    if clause_lower.contains("ดูดวง")
+        || contains_word(clause_lower, "divination")
+        || contains_word(clause_lower, "reading")
+    {
+        return Some("astro.reading");
+    }
     if contains_word(clause_lower, "bazi")
         || clause_lower.contains("八字")
         || clause_lower.contains("four pillars")
@@ -523,7 +529,7 @@ fn capability_hint(capability: &str) -> &'static str {
         "astro.sun" | "astro.moon" | "astro.planets" | "astro.chart" => {
             r#"{"date": "YYYY-MM-DD"} (optional, defaults to now)"#
         }
-        "astro.western" | "astro.vedic" | "astro.humandesign" => {
+        "astro.western" | "astro.vedic" | "astro.humandesign" | "astro.reading" => {
             r#"{"date": "YYYY-MM-DDTHH:MM:SS±HH:MM", "latitude": 13.75, "longitude": 100.5}"#
         }
         "astro.bazi" => {
@@ -723,6 +729,7 @@ mod tests {
             "astro.vedic",
             "astro.bazi",
             "astro.humandesign",
+            "astro.reading",
         ]
         .into_iter()
         .map(str::to_string)
@@ -789,6 +796,8 @@ mod tests {
         assert_eq!(plan.steps[0].capability, "astro.western");
         let plan = rule_plan("human design on 1990-05-15", &caps(), None);
         assert_eq!(plan.steps[0].capability, "astro.humandesign");
+        let plan = rule_plan("ดูดวง 1990-05-15", &caps(), None);
+        assert_eq!(plan.steps[0].capability, "astro.reading");
     }
 
     #[test]

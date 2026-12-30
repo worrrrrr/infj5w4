@@ -116,6 +116,29 @@ fn render_output(output: Option<&Value>) -> String {
             if let Some(formatted) = value.get("formatted").and_then(Value::as_str) {
                 return formatted.to_string();
             }
+            if let Some(overview) = value.get("overview").and_then(Value::as_str) {
+                let mut text = overview.to_string();
+                if let Some(sections) = value.get("sections").and_then(Value::as_array) {
+                    for section in sections {
+                        text.push_str("\n\n=== ");
+                        text.push_str(section.get("title").and_then(Value::as_str).unwrap_or(""));
+                        text.push_str(" ===");
+                        if let Some(summary) = section.get("summary").and_then(Value::as_str) {
+                            text.push('\n');
+                            text.push_str(summary);
+                        }
+                        if let Some(details) = section.get("details").and_then(Value::as_array) {
+                            for detail in details {
+                                if let Some(line) = detail.as_str() {
+                                    text.push_str("\n- ");
+                                    text.push_str(line);
+                                }
+                            }
+                        }
+                    }
+                }
+                return text;
+            }
             serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
         }
     }

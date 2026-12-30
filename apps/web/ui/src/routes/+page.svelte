@@ -23,6 +23,7 @@
 		type BackendInfo,
 		type CapabilityInfo,
 		type CommandResponse,
+		type ReadingResult,
 		type RunReport,
 		type SystemEvent,
 		type SystemHealth,
@@ -30,10 +31,19 @@
 		type WorStatus
 	} from '#lib/api.ts';
 
-	type TabId = 'overview' | 'backends' | 'capabilities' | 'tasks' | 'events' | 'command' | 'agent';
+	type TabId =
+		| 'overview'
+		| 'reading'
+		| 'backends'
+		| 'capabilities'
+		| 'tasks'
+		| 'events'
+		| 'command'
+		| 'agent';
 
 	const TABS: { id: TabId; label: string }[] = [
 		{ id: 'overview', label: 'Overview' },
+		{ id: 'reading', label: 'ดูดวง / Reading' },
 		{ id: 'backends', label: 'Backends' },
 		{ id: 'capabilities', label: 'Capabilities' },
 		{ id: 'tasks', label: 'Tasks' },
@@ -77,6 +87,17 @@
 	let agentReport = $state<RunReport | null>(null);
 	let agentCommandOutput = $state('');
 	let agentOk = $state(true);
+
+	// Reading / ดูดวง tab
+	let readingDate = $state('1990-05-15T14:30:00+07:00');
+	let readingLatitude = $state('13.75');
+	let readingLongitude = $state('100.5');
+	let readingGender = $state('male');
+	let readingHouseSystem = $state('porphyry');
+	let readingSolarTime = $state(false);
+	let readingBusy = $state(false);
+	let readingResult = $state<ReadingResult | null>(null);
+	let readingError = $state<string | null>(null);
 
 	function reportError(err: unknown): void {
 		error = errorText(err);
@@ -245,11 +266,60 @@
 		}
 	}
 
+	async function runReading(): Promise<void> {
+		const date = readingDate.trim();
+		if (!date) {
+			readingError = 'กรุณากรอกวันเวลาเกิด';
+			return;
+		}
+		const latitude = Number(readingLatitude);
+		const longitude = Number(readingLongitude);
+		if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90) {
+			readingError = 'ละติจูดต้องอยู่ระหว่าง -90 ถึง 90';
+			return;
+		}
+		if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+			readingError = 'ลองจิจูดต้องอยู่ระหว่าง -180 ถึง 180';
+			return;
+		}
+		readingBusy = true;
+		readingError = null;
+		readingResult = null;
+		try {
+			const input: Record<string, unknown> = {
+				date,
+				latitude,
+				longitude,
+				house_system: readingHouseSystem,
+				solar_time: readingSolarTime
+			};
+			if (readingGender) input.gender = readingGender;
+			const line = `run astro.reading ${quoteArg(JSON.stringify(input))}`;
+			const response = await executeCommand(line);
+			if (!response.ok) {
+				readingError = response.output || 'อ่านดวงไม่สำเร็จ';
+				return;
+			}
+			const task = response.data as { output?: ReadingResult } | null;
+			const result = task?.output ?? (response.data as ReadingResult | null);
+			if (!result || !Array.isArray(result.sections)) {
+				readingError = 'ผลลัพธ์จาก astro.reading ไม่ถูกต้อง';
+				return;
+			}
+			readingResult = result;
+			await refreshAll(true);
+		} catch (err) {
+			readingError = errorText(err);
+		} finally {
+			readingBusy = false;
+		}
+	}
+
 	onMount(() => {
 		tokenActive = loadToken().length > 0;
 		void refreshAll();
 		const timer = window.setInterval(() => {
-			if (document.visibilityState === 'visible' && !commandBusy && !agentBusy) {
+			if (document.visibilityState === 'visible' && !commandBusy && !agentBusy && !readingBusy) {
 				void refreshAll(true);
 			}
 		}, 4000);
@@ -444,6 +514,86 @@
 					</button>
 				</div>
 			</div>
+		</section>
+	{:else if tab === 'reading'}
+		<section>
+			<div class="card">
+				<h2>ดูดวง / Detailed Reading</h2>
+				<p class="muted small">
+					ใส่ข้อมูลวันเวลาเกิดและพิกัดจริงเพื่อคำนวณ BaZi, Vedic, Western และ Human Design
+					แบบละเอียด พร้อมคำทำนายภาษาไทย (ใช้เวลาท้องถิ่นพร้อม offset เช่น +07:00)
+				</p>
+				<form
+					onsubmit={(event) => {
+						event.preventDefault();
+						void runReading();
+					}}
+				>
+					<div class="row grow">
+						<label for="reading-date" class="muted small">วันเวลาเกิด</label>
+						<input
+							id="reading-date"
+							type="text"
+							class="mono"
+							bind:value={readingDate}
+							placeholder="1990-05-15T14:30:00+07:00"
+							style="min-width: 260px"
+						/>
+					</div>
+					<div class="row" style="margin-top: 8px; flex-wrap: wrap">
+						<label for="reading-lat" class="muted small">ละติจูด</label>
+						<input id="reading-lat" type="text" bind:value={readingLatitude} style="width: 90px" />
+						<label for="reading-lon" class="muted small">ลองจิจูด</label>
+						<input id="reading-lon" type="text" bind:value={readingLongitude} style="width: 90px" />
+						<label for="reading-gender" class="muted small">เพศ</label>
+						<select id="reading-gender" bind:value={readingGender}>
+							<option value="male">ชาย</option>
+							<option value="female">หญิง</option>
+							<option value="">ไม่ระบุ</option>
+						</select>
+						<label for="reading-house" class="muted small">House system</label>
+						<select id="reading-house" bind:value={readingHouseSystem}>
+							<option value="porphyry">Porphyry</option>
+							<option value="equal">Equal</option>
+							<option value="whole_sign">Whole Sign</option>
+						</select>
+						<label class="muted small">
+							<input type="checkbox" bind:checked={readingSolarTime} /> Solar time (BaZi)
+						</label>
+					</div>
+					<div class="row" style="margin-top: 10px">
+						<button class="primary" type="submit" disabled={readingBusy}>
+							{readingBusy ? 'กำลังคำนวณ...' : 'ทำนายดวง'}
+						</button>
+						<span class="muted small">BaZi · Vedic · Western · Human Design</span>
+					</div>
+				</form>
+				{#if readingError}
+					<div class="banner-error" role="alert" style="margin-top: 10px">{readingError}</div>
+				{/if}
+			</div>
+
+			{#if readingResult}
+				<div class="card">
+					<h2>ภาพรวมดวงชะตา</h2>
+					<pre>{readingResult.overview}</pre>
+					<p class="muted small" style="margin-bottom: 0">
+						UTC: {readingResult.utc} · พิกัด {readingResult.location.latitude},
+						{readingResult.location.longitude}{readingResult.location.assumed ? ' (สมมติ 0/0)' : ''}
+					</p>
+				</div>
+				{#each readingResult.sections as section (section.system)}
+					<div class="card">
+						<h2>{section.title}</h2>
+						<p>{section.summary}</p>
+						<ul class="plain">
+							{#each section.details as detail, index (index)}
+								<li style="margin-bottom: 6px">{detail}</li>
+							{/each}
+						</ul>
+					</div>
+				{/each}
+			{/if}
 		</section>
 	{:else if tab === 'backends'}
 		<section class="card">

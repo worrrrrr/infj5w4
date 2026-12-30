@@ -11,11 +11,15 @@ use wor_agent::{AgentRuntime, RunReport};
 use wor_command::CommandContext;
 use wor_core::{Core, VERSION};
 use wor_event::Event;
-use wor_model::{BackendInfo, CapabilityInfo, CommandResponse, Principal, Task};
+use wor_model::{
+    BackendInfo, Capability, CapabilityInfo, CommandResponse, Principal, Task, TaskRequest,
+    TaskStatus,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Overview,
+    Reading,
     Backends,
     Capabilities,
     Tasks,
@@ -25,8 +29,9 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 7] = [
+    pub const ALL: [Tab; 8] = [
         Tab::Overview,
+        Tab::Reading,
         Tab::Backends,
         Tab::Capabilities,
         Tab::Tasks,
@@ -38,6 +43,7 @@ impl Tab {
     pub fn title(self) -> &'static str {
         match self {
             Tab::Overview => "Overview",
+            Tab::Reading => "Reading",
             Tab::Backends => "Backends",
             Tab::Capabilities => "Capabilities",
             Tab::Tasks => "Tasks",
@@ -73,6 +79,12 @@ pub struct DesktopApp {
     pub agent_session: String,
     pub agent_report: Option<Result<RunReport, String>>,
     pub last_error: Option<String>,
+    pub reading_date: String,
+    pub reading_latitude: String,
+    pub reading_longitude: String,
+    pub reading_gender: String,
+    pub reading_result: Option<serde_json::Value>,
+    pub reading_error: Option<String>,
     refresh_interval: Duration,
 }
 
@@ -90,6 +102,12 @@ impl DesktopApp {
             agent_session: "desktop".to_string(),
             agent_report: None,
             last_error: None,
+            reading_date: "1990-05-15T14:30:00+07:00".to_string(),
+            reading_latitude: "13.75".to_string(),
+            reading_longitude: "100.5".to_string(),
+            reading_gender: "male".to_string(),
+            reading_result: None,
+            reading_error: None,
             refresh_interval: Duration::from_millis(1000),
         };
         app.refresh();
@@ -142,6 +160,56 @@ impl DesktopApp {
         };
         let result = self.agent.run(goal, session).map_err(|err| err.to_string());
         self.agent_report = Some(result);
+        self.refresh();
+    }
+
+    /// Run the combined detailed reading (BaZi, Vedic, Western, Human Design).
+    pub fn run_reading(&mut self) {
+        self.reading_result = None;
+        self.reading_error = None;
+        let latitude = match self.reading_latitude.trim().parse::<f64>() {
+            Ok(value) if (-90.0..=90.0).contains(&value) => value,
+            _ => {
+                self.reading_error = Some("latitude must be between -90 and 90".to_string());
+                return;
+            }
+        };
+        let longitude = match self.reading_longitude.trim().parse::<f64>() {
+            Ok(value) if (-180.0..=180.0).contains(&value) => value,
+            _ => {
+                self.reading_error = Some("longitude must be between -180 and 180".to_string());
+                return;
+            }
+        };
+        let mut input = serde_json::json!({
+            "date": self.reading_date.trim(),
+            "latitude": latitude,
+            "longitude": longitude,
+        });
+        if !self.reading_gender.trim().is_empty() {
+            input["gender"] = serde_json::Value::String(self.reading_gender.trim().to_string());
+        }
+        let capability = match Capability::new("astro.reading") {
+            Ok(capability) => capability,
+            Err(err) => {
+                self.reading_error = Some(err.to_string());
+                return;
+            }
+        };
+        let request = TaskRequest::new(capability, input);
+        match self.core.execute_task(request, Some("desktop".to_string())) {
+            Ok(task) if task.status == TaskStatus::Succeeded => {
+                self.reading_result = task.output;
+            }
+            Ok(task) => {
+                self.reading_error = Some(
+                    task.error
+                        .map(|err| format!("{}: {}", err.code, err.message))
+                        .unwrap_or_else(|| format!("reading failed: {}", task.status)),
+                );
+            }
+            Err(err) => self.reading_error = Some(err.to_string()),
+        }
         self.refresh();
     }
 
@@ -433,6 +501,77 @@ fn draw_events(ui: &mut eframe::egui::Ui, app: &DesktopApp) {
     }
 }
 
+fn draw_reading(ui: &mut eframe::egui::Ui, app: &mut DesktopApp) {
+    use eframe::egui::RichText;
+    ui.heading("Reading / ดูดวง");
+    ui.label("BaZi · Vedic · Western · Human Design — กรอกวันเวลาเกิดพร้อม offset และพิกัดจริง");
+    ui.horizontal(|ui| {
+        ui.label("Birth:");
+        ui.add(
+            eframe::egui::TextEdit::singleline(&mut app.reading_date)
+                .hint_text("1990-05-15T14:30:00+07:00")
+                .desired_width(230.0),
+        );
+        ui.label("Lat:");
+        ui.add(eframe::egui::TextEdit::singleline(&mut app.reading_latitude).desired_width(70.0));
+        ui.label("Lon:");
+        ui.add(eframe::egui::TextEdit::singleline(&mut app.reading_longitude).desired_width(70.0));
+    });
+    ui.horizontal(|ui| {
+        ui.label("Gender:");
+        ui.add(eframe::egui::TextEdit::singleline(&mut app.reading_gender).desired_width(90.0));
+        if ui.button("ทำนายดวง").clicked() {
+            app.run_reading();
+        }
+    });
+    ui.separator();
+    if let Some(err) = &app.reading_error {
+        ui.colored_label(eframe::egui::Color32::LIGHT_RED, err);
+    }
+    if let Some(result) = &app.reading_result {
+        eframe::egui::ScrollArea::vertical()
+            .max_height(520.0)
+            .show(ui, |ui| {
+                if let Some(overview) = result["overview"].as_str() {
+                    ui.label(RichText::new("ภาพรวมดวงชะตา").strong());
+                    ui.add(
+                        eframe::egui::Label::new(RichText::new(overview).monospace())
+                            .selectable(true),
+                    );
+                    ui.separator();
+                }
+                if let Some(sections) = result["sections"].as_array() {
+                    for section in sections {
+                        ui.label(
+                            RichText::new(section["title"].as_str().unwrap_or(""))
+                                .heading()
+                                .strong(),
+                        );
+                        ui.add(
+                            eframe::egui::Label::new(
+                                RichText::new(section["summary"].as_str().unwrap_or("")).strong(),
+                            )
+                            .selectable(true),
+                        );
+                        if let Some(details) = section["details"].as_array() {
+                            for detail in details {
+                                if let Some(line) = detail.as_str() {
+                                    ui.add(
+                                        eframe::egui::Label::new(RichText::new(format!(
+                                            "• {line}"
+                                        )))
+                                        .selectable(true),
+                                    );
+                                }
+                            }
+                        }
+                        ui.separator();
+                    }
+                }
+            });
+    }
+}
+
 fn draw_command(ui: &mut eframe::egui::Ui, app: &mut DesktopApp) {
     use eframe::egui::RichText;
     ui.heading("Command");
@@ -566,6 +705,7 @@ impl eframe::App for DesktopApp {
 
         eframe::egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::Overview => draw_overview(ui, self),
+            Tab::Reading => draw_reading(ui, self),
             Tab::Backends => draw_backends(ui, self),
             Tab::Capabilities => draw_capabilities(ui, self),
             Tab::Tasks => draw_tasks(ui, self),
@@ -605,6 +745,17 @@ mod tests {
         core.initialize().unwrap();
         let agent = wor_agent::attach(&core);
         (DesktopApp::new(std::sync::Arc::clone(&core), agent), dir)
+    }
+
+    #[test]
+    fn reading_tab_runs_detailed_reading_through_the_core() {
+        let (mut app, _dir) = app_for_tests();
+        app.run_reading();
+        assert!(app.reading_error.is_none(), "{:?}", app.reading_error);
+        let result = app.reading_result.as_ref().expect("reading result");
+        assert_eq!(result["system"], "reading");
+        assert_eq!(result["sections"].as_array().unwrap().len(), 4);
+        assert_eq!(result["charts"]["bazi"]["system"], "bazi");
     }
 
     #[test]
