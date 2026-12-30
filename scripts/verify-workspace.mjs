@@ -1593,6 +1593,45 @@ async function main() {
       settingsClear.ok && settingsClear.data?.custom_instructions === '',
       settingsClear.output
     );
+    const uiAccentSet = await command('settings set ui_accent #FF8800');
+    const uiDensitySet = await command('settings set ui_density compact');
+    const uiPrefsGet = await command('settings get');
+    const uiBadAccent = await command('settings set ui_accent red');
+    const uiBadDensity = await command('settings set ui_density huge');
+    check(
+      'settings ui_accent/ui_density normalize, persist and validate',
+      uiAccentSet.ok &&
+        uiAccentSet.data?.key === 'ui_accent' &&
+        uiAccentSet.data?.ui_accent === '#ff8800' &&
+        uiAccentSet.data?.cleared === false &&
+        uiDensitySet.ok &&
+        uiDensitySet.data?.ui_density === 'compact' &&
+        uiPrefsGet.ok &&
+        uiPrefsGet.data?.ui_accent === '#ff8800' &&
+        uiPrefsGet.data?.ui_density === 'compact' &&
+        uiPrefsGet.output.includes('ui_accent: #ff8800') &&
+        uiPrefsGet.output.includes('ui_density: compact') &&
+        !uiBadAccent.ok &&
+        /invalid accent color/.test(uiBadAccent.output) &&
+        !uiBadDensity.ok &&
+        /invalid density 'huge'/.test(uiBadDensity.output),
+      uiPrefsGet.output.split('\n').slice(-2).join(' | ')
+    );
+    const uiAccentClear = await command('settings set ui_accent --clear');
+    const uiDensityReset = await command('settings set ui_density default');
+    const uiPrefsAfter = await command('settings get');
+    check(
+      'settings ui preferences support --clear/default reset',
+      uiAccentClear.ok &&
+        uiAccentClear.data?.ui_accent === '' &&
+        uiAccentClear.data?.cleared === true &&
+        uiDensityReset.ok &&
+        uiDensityReset.data?.ui_density === 'comfortable' &&
+        uiPrefsAfter.ok &&
+        uiPrefsAfter.data?.ui_accent === '' &&
+        uiPrefsAfter.data?.ui_density === 'comfortable',
+      uiPrefsAfter.output.split('\n').slice(-2).join(' | ')
+    );
 
     // Files backend: real list/read/write confined to a workspace root.
     const workspaceWrite = await command(

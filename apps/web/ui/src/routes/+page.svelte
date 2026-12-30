@@ -84,6 +84,9 @@
 	let collabClient = $state('');
 	let collabDraft = $state<CollabDraftEvent | null>(null);
 	let theme = $state<ThemeId>('ocean');
+	let customAccent = $state('');
+	let density = $state<'comfortable' | 'compact'>('comfortable');
+	let appearanceReady = $state(false);
 	let railWidth = $state(68);
 	let panelWidth = $state(280);
 	let railCollapsed = $state(false);
@@ -227,14 +230,34 @@
 
 	$effect(() => {
 		if (typeof document === 'undefined') return;
-		document.documentElement.dataset.theme = theme;
+		const root = document.documentElement;
+		root.dataset.theme = theme;
+		root.dataset.density = density;
+		root.dataset.customAccent = customAccent;
+		if (customAccent) {
+			root.style.setProperty('--accent', customAccent);
+			root.style.setProperty('--ui-primary', customAccent);
+			root.style.setProperty('--ui-ring', customAccent);
+			root.style.setProperty('--grad-1', customAccent);
+			root.style.setProperty('--grad-2', customAccent);
+		} else {
+			for (const name of ['--accent', '--ui-primary', '--ui-ring', '--grad-1', '--grad-2']) {
+				root.style.removeProperty(name);
+			}
+		}
 		try {
-			localStorage.setItem('wor.theme', theme);
-			localStorage.setItem('wor.railWidth', String(railWidth));
-			localStorage.setItem('wor.panelWidth', String(panelWidth));
-			localStorage.setItem('wor.railCollapsed', railCollapsed ? '1' : '0');
-			localStorage.setItem('wor.rightOpen', rightOpen ? '1' : '0');
-			localStorage.setItem('wor.archived', JSON.stringify(archivedSessions));
+			// Do not overwrite saved preferences with defaults before onMount
+			// has hydrated them from localStorage.
+			if (appearanceReady) {
+				localStorage.setItem('wor.theme', theme);
+				localStorage.setItem('wor.customAccent', customAccent);
+				localStorage.setItem('wor.density', density);
+				localStorage.setItem('wor.railWidth', String(railWidth));
+				localStorage.setItem('wor.panelWidth', String(panelWidth));
+				localStorage.setItem('wor.railCollapsed', railCollapsed ? '1' : '0');
+				localStorage.setItem('wor.rightOpen', rightOpen ? '1' : '0');
+				localStorage.setItem('wor.archived', JSON.stringify(archivedSessions));
+			}
 			if (chatSettingsReady) {
 				localStorage.setItem('wor.chatMode', chatMode);
 				localStorage.setItem('wor.chatModel', chatModel);
@@ -842,6 +865,12 @@
 		try {
 			const savedTheme = localStorage.getItem('wor.theme');
 			if (savedTheme && THEMES.some((item) => item.id === savedTheme)) theme = savedTheme as ThemeId;
+			const savedAccent = localStorage.getItem('wor.customAccent');
+			if (savedAccent && /^#[0-9a-f]{6}$/i.test(savedAccent)) {
+				customAccent = savedAccent.toLowerCase();
+			}
+			const savedDensity = localStorage.getItem('wor.density');
+			if (savedDensity === 'comfortable' || savedDensity === 'compact') density = savedDensity;
 			const savedRail = Number(localStorage.getItem('wor.railWidth'));
 			if (Number.isFinite(savedRail) && savedRail >= 58 && savedRail <= 220) railWidth = savedRail;
 			const savedPanel = Number(localStorage.getItem('wor.panelWidth'));
@@ -863,6 +892,7 @@
 		} catch {
 			// Fall back to defaults when storage has invalid data.
 		}
+		appearanceReady = true;
 		void refreshAll();
 		void loadChatHistory();
 		void loadSessions();
@@ -1405,6 +1435,8 @@
 					<TabsPanel value="context">
 						<ContextPanel
 							bind:theme
+							bind:customAccent
+							bind:density
 							status={status}
 							onrefresh={() => refreshAll(true)}
 							onnavigate={(next) => (tab = next)}

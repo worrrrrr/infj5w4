@@ -42,6 +42,34 @@
 	box-sizing: border-box;
 }
 
+:root[data-density='compact'] {
+	font-size: 13px;
+	line-height: 1.45;
+}
+
+:root[data-density='compact'] body {
+	font-size: 13px;
+	line-height: 1.45;
+}
+
+:root[data-density='compact'] .panel-card {
+	padding: 7px 9px;
+}
+
+:root[data-density='compact'] .composer-card {
+	padding: 8px 10px;
+}
+
+:root[data-density='compact'] .topbar {
+	padding-top: 6px;
+	padding-bottom: 6px;
+}
+
+.panel-btn.active {
+	border-color: var(--accent);
+	color: var(--accent);
+}
+
 html,
 body {
 	margin: 0;

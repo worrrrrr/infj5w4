@@ -2071,6 +2071,101 @@ async function runUiTests(desktopUrl, mcpUrl) {
       `requests=${usageUi?.requests} total=${usageUi?.total} sessions=${usageUi?.sessions} cost=${usageUi?.cost}`
     );
 
+    // 7. Appearance: custom accent color + compact density, persisted to
+    // backend settings and restored across a full page reload.
+    await clickByText('.context-panel', '[role="tab"]', 'Context');
+    await waitFor(
+      `Boolean(document.querySelector('[aria-label="Custom accent color"]'))`,
+      'Context panel appearance controls',
+      15000
+    );
+    await fill('[aria-label="Custom accent color"]', '#ff8800');
+    await sleep(100);
+    await click('[aria-label="Apply accent color"]');
+    const accentUi = await waitFor(
+      `(() => {
+        const root = document.documentElement;
+        const accent = getComputedStyle(root).getPropertyValue('--accent').trim().toLowerCase();
+        return root.dataset.customAccent === '#ff8800' &&
+          accent === '#ff8800' &&
+          localStorage.getItem('wor.customAccent') === '#ff8800'
+          ? { accent, notice: document.querySelector('.appearance-notice')?.innerText || '' }
+          : false;
+      })()`,
+      'custom accent color applied',
+      15000
+    );
+    await waitFor(
+      `document.querySelector('.appearance-notice')?.innerText.includes('accent #ff8800') === true`,
+      'accent saved notice',
+      15000
+    );
+    await click('[aria-label="Density compact"]');
+    const densityUi = await waitFor(
+      `(() => {
+        const root = document.documentElement;
+        const compact = document.querySelector('[aria-label="Density compact"]');
+        return root.dataset.density === 'compact' &&
+          localStorage.getItem('wor.density') === 'compact' &&
+          compact?.getAttribute('aria-pressed') === 'true'
+          ? { density: root.dataset.density, pressed: compact?.getAttribute('aria-pressed') }
+          : false;
+      })()`,
+      'compact density applied',
+      15000
+    );
+    check(
+      'headless UI: Appearance controls apply custom accent color and compact density',
+      Boolean(accentUi && densityUi && accentUi.accent === '#ff8800'),
+      `accent=${accentUi?.accent} density=${densityUi?.density}`
+    );
+    await waitFor(
+      `document.querySelector('.appearance-notice')?.innerText.includes('density compact') === true`,
+      'density saved notice',
+      15000
+    );
+    const savedPrefs = await fetch(`${collabBase}/api/commands`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ input: 'settings get' })
+    }).then((response) => response.json());
+    if (
+      savedPrefs?.data?.ui_accent !== '#ff8800' ||
+      savedPrefs?.data?.ui_density !== 'compact'
+    ) {
+      throw new Error(`backend settings missing UI prefs: ${JSON.stringify(savedPrefs)}`);
+    }
+    await cdp.send('Page.reload', {});
+    try {
+      await waitFor(
+        `document.readyState === 'complete' &&
+         Boolean(document.querySelector('select[aria-label="Mode"]')) &&
+         document.body.innerText.includes('5/5 healthy') &&
+         document.documentElement.dataset.customAccent === '#ff8800' &&
+         document.documentElement.dataset.density === 'compact' &&
+         getComputedStyle(document.documentElement).getPropertyValue('--accent').trim().toLowerCase() === '#ff8800'`,
+        'theme and density restored after reload',
+        20000
+      );
+    } catch (err) {
+      const debug = await evaluate(`({
+        ready: document.readyState,
+        mode: Boolean(document.querySelector('select[aria-label="Mode"]')),
+        healthy: document.body.innerText.includes('5/5 healthy'),
+        accent: document.documentElement.dataset.customAccent,
+        density: document.documentElement.dataset.density,
+        cssAccent: getComputedStyle(document.documentElement).getPropertyValue('--accent'),
+        storedAccent: localStorage.getItem('wor.customAccent'),
+        storedDensity: localStorage.getItem('wor.density')
+      })`);
+      throw new Error(`${err.message} debug=${JSON.stringify(debug)}`);
+    }
+    check(
+      'headless UI: custom accent and density persist across reload and backend settings',
+      true,
+      'accent=#ff8800 density=compact settings get matches'
+    );
+
     await sleep(300);
     const errors = cdp.pageErrors.slice();
     check('headless UI: no uncaught page exceptions or console errors', errors.length === 0, errors.slice(0, 2).join(' | '));

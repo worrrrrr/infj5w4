@@ -4067,3 +4067,121 @@ fn session_semantic_search_local_and_remote_embeddings() {
     server.join().unwrap();
     core.shutdown().unwrap();
 }
+
+#[test]
+fn ui_preferences_settings_persist_and_validate() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+
+    let defaults = core.execute_line(&ctx, "settings get");
+    assert!(defaults.ok, "{}", defaults.output);
+    assert_eq!(defaults.data["ui_accent"], "");
+    assert_eq!(defaults.data["ui_density"], "comfortable");
+    assert!(
+        defaults.output.contains("ui_accent: (theme default)"),
+        "{}",
+        defaults.output
+    );
+    assert!(
+        defaults.output.contains("ui_density: comfortable"),
+        "{}",
+        defaults.output
+    );
+
+    let saved_custom = core.execute_line(&ctx, "settings set custom_instructions Be brief");
+    assert!(saved_custom.ok, "{}", saved_custom.output);
+    let accent = core.execute_line(&ctx, "settings set ui_accent #FF8800");
+    assert!(accent.ok, "{}", accent.output);
+    assert_eq!(accent.data["key"], "ui_accent");
+    assert_eq!(accent.data["ui_accent"], "#ff8800");
+    assert_eq!(accent.data["cleared"], false);
+    let density = core.execute_line(&ctx, "settings set ui_density compact");
+    assert!(density.ok, "{}", density.output);
+    assert_eq!(density.data["key"], "ui_density");
+    assert_eq!(density.data["ui_density"], "compact");
+
+    let get = core.execute_line(&ctx, "settings get");
+    assert_eq!(get.data["ui_accent"], "#ff8800");
+    assert_eq!(get.data["ui_density"], "compact");
+    assert_eq!(get.data["custom_instructions"], "Be brief");
+    assert!(get.output.contains("ui_accent: #ff8800"), "{}", get.output);
+    assert!(get.output.contains("ui_density: compact"), "{}", get.output);
+
+    for bad in ["red", "#fff", "#gggggg", "#12345z"] {
+        let response = core.execute_line(&ctx, &format!("settings set ui_accent {bad}"));
+        assert!(!response.ok, "expected reject: {bad}");
+        assert!(
+            response.output.contains("invalid accent color"),
+            "{}",
+            response.output
+        );
+    }
+    let bad_density = core.execute_line(&ctx, "settings set ui_density huge");
+    assert!(!bad_density.ok);
+    assert!(
+        bad_density.output.contains("invalid density 'huge'"),
+        "{}",
+        bad_density.output
+    );
+    let missing_value = core.execute_line(&ctx, "settings set ui_accent");
+    assert!(!missing_value.ok);
+    assert!(
+        missing_value.output.contains("missing argument"),
+        "{}",
+        missing_value.output
+    );
+    let unknown = core.execute_line(&ctx, "settings set ui_font huge");
+    assert!(!unknown.ok);
+    assert!(
+        unknown.output.contains("unknown setting 'ui_font'"),
+        "{}",
+        unknown.output
+    );
+
+    // Updating custom instructions must preserve UI preferences.
+    assert!(
+        core.execute_line(&ctx, "settings set custom_instructions Stay concise")
+            .ok
+    );
+    let after_custom = core.execute_line(&ctx, "settings get");
+    assert_eq!(after_custom.data["ui_accent"], "#ff8800");
+    assert_eq!(after_custom.data["ui_density"], "compact");
+    assert_eq!(after_custom.data["custom_instructions"], "Stay concise");
+
+    // Clearing and default aliases.
+    let clear = core.execute_line(&ctx, "settings set ui_accent --clear");
+    assert!(clear.ok, "{}", clear.output);
+    assert_eq!(clear.data["ui_accent"], "");
+    assert_eq!(clear.data["cleared"], true);
+    assert_eq!(
+        core.execute_line(&ctx, "settings get").data["ui_accent"],
+        ""
+    );
+    assert!(core.execute_line(&ctx, "settings set ui_accent default").ok);
+    assert!(
+        core.execute_line(&ctx, "settings set ui_density comfortable")
+            .ok
+    );
+    assert_eq!(
+        core.execute_line(&ctx, "settings get").data["ui_density"],
+        "comfortable"
+    );
+
+    // Persisted across restart.
+    assert!(core.execute_line(&ctx, "settings set ui_accent #123456").ok);
+    assert!(
+        core.execute_line(&ctx, "settings set ui_density compact")
+            .ok
+    );
+    core.shutdown().unwrap();
+    drop(core);
+    let reopened = Core::bootstrap(test_config(dir.path())).unwrap();
+    reopened.initialize().unwrap();
+    let persisted = reopened.execute_line(&ctx, "settings get");
+    assert_eq!(persisted.data["ui_accent"], "#123456");
+    assert_eq!(persisted.data["ui_density"], "compact");
+    assert_eq!(persisted.data["custom_instructions"], "Stay concise");
+    reopened.shutdown().unwrap();
+}

@@ -14,27 +14,29 @@
 	let busy = $state(false);
 	let error = $state<string | null>(null);
 	let notice = $state<string | null>(null);
+	let loadSeq = 0;
 
 	let pending = $derived(approvals.filter((item) => item.status === 'pending'));
 	let resolved = $derived(approvals.filter((item) => item.status !== 'pending'));
 
 	async function loadAll(): Promise<void> {
-		if (loading) return;
+		const seq = ++loadSeq;
 		loading = true;
 		try {
 			const [listResponse, modeResponse] = await Promise.all([
 				executeCommand(`approvals list --session=${quoteArg(session)}`),
 				executeCommand(`approvals mode --session=${quoteArg(session)}`)
 			]);
+			if (seq !== loadSeq) return;
 			if (listResponse.ok && Array.isArray(listResponse.data)) {
 				approvals = listResponse.data as ApprovalItem[];
 			}
 			const modeData = modeResponse.data as { mode?: string } | null;
 			if (modeResponse.ok && modeData?.mode) mode = modeData.mode;
 		} catch (err) {
-			error = errorText(err);
+			if (seq === loadSeq) error = errorText(err);
 		} finally {
-			loading = false;
+			if (seq === loadSeq) loading = false;
 		}
 	}
 

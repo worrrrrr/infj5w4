@@ -173,6 +173,7 @@ pub(crate) struct CoreInner {
     pub(crate) mcp_servers: Mutex<Vec<mcp::McpServerConfig>>,
     pub(crate) mcp_oauth_accounts: Mutex<Vec<mcp::McpOAuthAccount>>,
     pub(crate) mcp_oauth_pending: Mutex<HashMap<String, mcp::McpOAuthPending>>,
+    pub(crate) user_settings_lock: Mutex<()>,
 }
 
 impl CoreInner {
@@ -563,6 +564,7 @@ impl Core {
             mcp_servers: Mutex::new(mcp_servers),
             mcp_oauth_accounts: Mutex::new(mcp_oauth_accounts),
             mcp_oauth_pending: Mutex::new(HashMap::new()),
+            user_settings_lock: Mutex::new(()),
         });
         let core = Self { inner };
 
@@ -988,19 +990,27 @@ impl Core {
     }
 
     /// User custom instructions injected into AI chat system prompts.
-    pub fn custom_instructions(&self) -> String {
+    fn user_settings_map(&self) -> serde_json::Map<String, Value> {
         self.get_state("user_settings")
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .and_then(|value| {
-                value
-                    .get("custom_instructions")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
+            .and_then(|value| value.as_object().cloned())
             .unwrap_or_default()
     }
 
+    fn write_user_settings(&self, map: &serde_json::Map<String, Value>) {
+        self.set_state("user_settings", &Value::Object(map.clone()).to_string());
+    }
+
+    pub fn custom_instructions(&self) -> String {
+        self.user_settings_map()
+            .get("custom_instructions")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    }
+
     /// Save user custom instructions (max 4000 chars; empty string clears).
+    /// Other UI settings in the same store are preserved.
     pub fn set_custom_instructions(&self, text: &str) -> Result<String, String> {
         let length = text.chars().count();
         if length > 4000 {
@@ -1009,13 +1019,83 @@ impl Core {
             ));
         }
         let stored = text.to_string();
-        let payload = json!({"custom_instructions": stored});
-        self.set_state("user_settings", &payload.to_string());
+        let _guard = lock_mutex(&self.inner.user_settings_lock);
+        let mut map = self.user_settings_map();
+        map.insert("custom_instructions".to_string(), json!(stored));
+        self.write_user_settings(&map);
         self.publish_event(
             EventKind::SettingsUpdated,
             json!({"key": "custom_instructions", "length": length}),
         );
         Ok(stored)
+    }
+
+    /// Custom accent color (`#rrggbb`) or empty for the selected theme preset.
+    pub fn ui_accent(&self) -> String {
+        self.user_settings_map()
+            .get("ui_accent")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    }
+
+    /// UI density: `comfortable` (default) or `compact`.
+    pub fn ui_density(&self) -> String {
+        self.user_settings_map()
+            .get("ui_density")
+            .and_then(Value::as_str)
+            .unwrap_or("comfortable")
+            .to_string()
+    }
+
+    /// Set/clear the custom accent color, preserving other settings.
+    pub fn set_ui_accent(&self, value: &str) -> Result<String, String> {
+        let raw = value.trim();
+        let normalized = if raw.is_empty()
+            || raw.eq_ignore_ascii_case("default")
+            || raw.eq_ignore_ascii_case("clear")
+        {
+            String::new()
+        } else {
+            let hex = raw.strip_prefix('#').unwrap_or(raw);
+            if hex.len() != 6 || !hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                return Err(format!(
+                    "invalid accent color '{raw}': expected #rrggbb or 'default'"
+                ));
+            }
+            format!("#{}", hex.to_ascii_lowercase())
+        };
+        let _guard = lock_mutex(&self.inner.user_settings_lock);
+        let mut map = self.user_settings_map();
+        map.insert("ui_accent".to_string(), json!(normalized));
+        self.write_user_settings(&map);
+        self.publish_event(
+            EventKind::SettingsUpdated,
+            json!({"key": "ui_accent", "value": normalized}),
+        );
+        Ok(normalized)
+    }
+
+    /// Set UI density (`comfortable` or `compact`).
+    pub fn set_ui_density(&self, value: &str) -> Result<String, String> {
+        let normalized = match value.trim().to_ascii_lowercase().as_str() {
+            "comfortable" | "default" => "comfortable",
+            "compact" => "compact",
+            other => {
+                return Err(format!(
+                    "invalid density '{other}': supported comfortable, compact"
+                ));
+            }
+        };
+        let _guard = lock_mutex(&self.inner.user_settings_lock);
+        let mut map = self.user_settings_map();
+        map.insert("ui_density".to_string(), json!(normalized));
+        self.write_user_settings(&map);
+        self.publish_event(
+            EventKind::SettingsUpdated,
+            json!({"key": "ui_density", "value": normalized}),
+        );
+        Ok(normalized.to_string())
     }
 
     /// Keyboard shortcuts shown on the Settings page.

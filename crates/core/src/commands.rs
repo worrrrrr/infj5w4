@@ -142,7 +142,7 @@ fn builtin_specs() -> Vec<CommandSpec> {
         CommandSpec::new(
             "settings",
             "settings <get|set|shortcuts> ...",
-            "Read or update user settings (custom_instructions) and list keyboard shortcuts",
+            "Read or update user settings (custom_instructions, ui_accent, ui_density) and list keyboard shortcuts",
         ),
         CommandSpec::new(
             "mcp",
@@ -2646,20 +2646,30 @@ impl Core {
                 }
                 let custom = self.custom_instructions();
                 let shortcuts = Core::shortcuts();
+                let accent = self.ui_accent();
+                let density = self.ui_density();
                 let text = format!(
-                    "custom_instructions: {}\nshortcuts: {}",
+                    "custom_instructions: {}\nshortcuts: {}\nui_accent: {}\nui_density: {}",
                     if custom.trim().is_empty() {
                         "(empty)".to_string()
                     } else {
                         custom.clone()
                     },
-                    shortcuts.len()
+                    shortcuts.len(),
+                    if accent.is_empty() {
+                        "(theme default)"
+                    } else {
+                        &accent
+                    },
+                    density
                 );
                 CommandResponse::ok_data(
                     text,
                     json!({
                         "custom_instructions": custom,
                         "shortcuts": shortcuts,
+                        "ui_accent": accent,
+                        "ui_density": density,
                     }),
                 )
             }
@@ -2686,34 +2696,67 @@ impl Core {
                     return resp;
                 }
                 let Some(key) = command.arg(1) else {
-                    return missing_arg("settings set custom_instructions <text>");
+                    return missing_arg(
+                        "settings set <custom_instructions|ui_accent|ui_density> <value>",
+                    );
                 };
-                if key != "custom_instructions" {
+                if !matches!(key, "custom_instructions" | "ui_accent" | "ui_density") {
                     return CommandResponse::err(format!(
-                        "unknown setting '{key}': supported settings: custom_instructions"
+                        "unknown setting '{key}': supported settings: custom_instructions, ui_accent, ui_density"
                     ));
                 }
-                if command.args.len() < 3 && !command.flag_bool("clear") {
-                    return missing_arg("settings set custom_instructions <text> (or --clear)");
+                let cleared = command.flag_bool("clear");
+                if command.args.len() < 3 && !cleared {
+                    return missing_arg(&format!("settings set {key} <value> (or --clear)"));
                 }
-                let value = if command.flag_bool("clear") {
+                let value = if cleared {
                     String::new()
                 } else {
                     command.args[2..].join(" ")
                 };
-                match self.set_custom_instructions(&value) {
-                    Ok(saved) => CommandResponse::ok_data(
-                        format!(
-                            "custom_instructions saved ({} chars)",
-                            saved.chars().count()
+                match key {
+                    "ui_accent" => match self.set_ui_accent(&value) {
+                        Ok(saved) => CommandResponse::ok_data(
+                            format!(
+                                "ui_accent saved ({})",
+                                if saved.is_empty() {
+                                    "theme default"
+                                } else {
+                                    &saved
+                                }
+                            ),
+                            json!({
+                                "key": "ui_accent",
+                                "ui_accent": saved,
+                                "cleared": saved.is_empty(),
+                            }),
                         ),
-                        json!({
-                            "key": "custom_instructions",
-                            "custom_instructions": saved,
-                            "length": saved.chars().count(),
-                        }),
-                    ),
-                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                        Err(err) => CommandResponse::err(format!("error: {err}")),
+                    },
+                    "ui_density" => match self.set_ui_density(&value) {
+                        Ok(saved) => CommandResponse::ok_data(
+                            format!("ui_density saved ({saved})"),
+                            json!({
+                                "key": "ui_density",
+                                "ui_density": saved,
+                            }),
+                        ),
+                        Err(err) => CommandResponse::err(format!("error: {err}")),
+                    },
+                    _ => match self.set_custom_instructions(&value) {
+                        Ok(saved) => CommandResponse::ok_data(
+                            format!(
+                                "custom_instructions saved ({} chars)",
+                                saved.chars().count()
+                            ),
+                            json!({
+                                "key": "custom_instructions",
+                                "custom_instructions": saved,
+                                "length": saved.chars().count(),
+                            }),
+                        ),
+                        Err(err) => CommandResponse::err(format!("error: {err}")),
+                    },
                 }
             }
             other => CommandResponse::err(format!(
