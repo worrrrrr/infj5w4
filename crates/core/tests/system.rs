@@ -2632,3 +2632,158 @@ fn mcp_oauth_login_refresh_call_persist_and_logout() {
     reopened.shutdown().unwrap();
     server.join().unwrap();
 }
+
+#[test]
+fn git_status_diff_stage_commit_in_temp_repo() {
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["config", "user.email", "wor-test@example.test"]);
+    git(&repo, &["config", "user.name", "WOR Test"]);
+    git(&repo, &["config", "commit.gpgsign", "false"]);
+    let repo_arg = repo.display().to_string().replace('\\', "/");
+    let core = Core::bootstrap(test_config(dir.path())).unwrap();
+    core.initialize().unwrap();
+    let ctx = CommandContext::local();
+
+    std::fs::write(repo.join("hello.txt"), "one\n").unwrap();
+    let initial = core.execute_line(&ctx, &format!("git status --repo={repo_arg}"));
+    assert!(initial.ok, "{}", initial.output);
+    assert_eq!(initial.data["clean"], false);
+    assert_eq!(initial.data["entries"][0]["path"], "hello.txt");
+    assert_eq!(initial.data["entries"][0]["status"], "untracked");
+    assert_eq!(initial.data["entries"][0]["staged"], false);
+    assert!(
+        initial.data["branch"]
+            .as_str()
+            .is_some_and(|b| !b.is_empty())
+    );
+
+    let staged = core.execute_line(&ctx, &format!("git stage hello.txt --repo={repo_arg}"));
+    assert!(staged.ok, "{}", staged.output);
+    assert_eq!(staged.data["entries"][0]["staged"], true);
+    assert_eq!(staged.data["entries"][0]["status"], "added");
+    let staged_diff = core.execute_line(&ctx, &format!("git diff --staged --repo={repo_arg}"));
+    assert!(staged_diff.ok, "{}", staged_diff.output);
+    assert!(staged_diff.data["diff"].as_str().unwrap().contains("+one"));
+    assert_eq!(staged_diff.data["staged"], true);
+
+    let empty_commit = core.execute_line(&ctx, &format!("git commit --repo={repo_arg}"));
+    assert!(!empty_commit.ok);
+    assert!(
+        empty_commit.output.contains("missing argument"),
+        "{}",
+        empty_commit.output
+    );
+
+    let first = core.execute_line(
+        &ctx,
+        &format!("git commit initial commit --repo={repo_arg}"),
+    );
+    assert!(first.ok, "{}", first.output);
+    let first_hash = first.data["hash"].as_str().unwrap().to_string();
+    assert!(first_hash.len() >= 7);
+    assert_eq!(first.data["message"], "initial commit");
+    let clean = core.execute_line(&ctx, &format!("git status --repo={repo_arg}"));
+    assert_eq!(clean.data["clean"], true);
+    assert_eq!(clean.data["entries"].as_array().unwrap().len(), 0);
+
+    std::fs::write(repo.join("hello.txt"), "two\n").unwrap();
+    let modified = core.execute_line(&ctx, &format!("git status --repo={repo_arg}"));
+    assert_eq!(modified.data["entries"][0]["status"], "modified");
+    assert_eq!(modified.data["entries"][0]["staged"], false);
+    let diff = core.execute_line(&ctx, &format!("git diff hello.txt --repo={repo_arg}"));
+    assert!(diff.ok, "{}", diff.output);
+    let diff_text = diff.data["diff"].as_str().unwrap();
+    assert!(
+        diff_text.contains("-one") && diff_text.contains("+two"),
+        "{diff_text}"
+    );
+    assert_eq!(diff.data["path"], "hello.txt");
+    assert_eq!(diff.data["truncated"], false);
+    assert!(diff.data["lines"].as_u64().unwrap() >= 4);
+
+    let nothing_after_stage =
+        core.execute_line(&ctx, &format!("git stage hello.txt --repo={repo_arg}"));
+    assert!(nothing_after_stage.ok, "{}", nothing_after_stage.output);
+    let unstaged = core.execute_line(&ctx, &format!("git unstage hello.txt --repo={repo_arg}"));
+    assert!(unstaged.ok, "{}", unstaged.output);
+    assert_eq!(unstaged.data["entries"][0]["staged"], false);
+    let refused = core.execute_line(&ctx, &format!("git commit not staged --repo={repo_arg}"));
+    assert!(!refused.ok);
+    assert!(
+        refused.output.contains("nothing staged to commit"),
+        "{}",
+        refused.output
+    );
+
+    let staged_again = core.execute_line(&ctx, &format!("git stage hello.txt --repo={repo_arg}"));
+    assert!(staged_again.ok, "{}", staged_again.output);
+    let second = core.execute_line(&ctx, &format!("git commit second commit --repo={repo_arg}"));
+    assert!(second.ok, "{}", second.output);
+    assert_ne!(second.data["hash"].as_str().unwrap(), first_hash);
+    let log = git(&repo, &["log", "--format=%s"]);
+    assert!(
+        log.contains("initial commit") && log.contains("second commit"),
+        "{log}"
+    );
+
+    let traversal = core.execute_line(&ctx, &format!("git stage ../escape.txt --repo={repo_arg}"));
+    assert!(!traversal.ok);
+    assert!(
+        traversal.output.contains("invalid path"),
+        "{}",
+        traversal.output
+    );
+    let missing_stage = core.execute_line(&ctx, &format!("git stage --repo={repo_arg}"));
+    assert!(!missing_stage.ok);
+    assert!(
+        missing_stage.output.contains("missing argument"),
+        "{}",
+        missing_stage.output
+    );
+    let bad_repo = core.execute_line(&ctx, "git status --repo=C:/definitely/not/a/repo");
+    assert!(!bad_repo.ok);
+    assert!(
+        bad_repo.output.contains("not a git repository")
+            || bad_repo.output.contains("is not accessible"),
+        "{}",
+        bad_repo.output
+    );
+    let non_repo_dir = dir.path().join("plain");
+    std::fs::create_dir_all(&non_repo_dir).unwrap();
+    let non_repo_arg = non_repo_dir.display().to_string().replace('\\', "/");
+    let non_repo = core.execute_line(&ctx, &format!("git status --repo={non_repo_arg}"));
+    assert!(!non_repo.ok);
+    assert!(
+        non_repo.output.contains("not a git repository"),
+        "{}",
+        non_repo.output
+    );
+    let bad_action = core.execute_line(&ctx, &format!("git fly --repo={repo_arg}"));
+    assert!(!bad_action.ok);
+    assert!(
+        bad_action.output.contains("unknown git action"),
+        "{}",
+        bad_action.output
+    );
+
+    core.shutdown().unwrap();
+}

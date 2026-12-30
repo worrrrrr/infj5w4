@@ -2675,6 +2675,44 @@ select.panel-input {
 	margin-top: 7px;
 }
 
+.git-entries {
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+	margin-top: 8px;
+}
+
+.git-entry {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 0.78rem;
+}
+
+.git-entry.staged .git-entry-path {
+	color: #86efac;
+}
+
+.git-entry-path {
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.git-diff {
+	margin: 8px 0 0;
+	padding: 9px;
+	max-height: 280px;
+	overflow: auto;
+	font-size: 0.72rem;
+	line-height: 1.45;
+	white-space: pre;
+	background: #060a10;
+	border-radius: 8px;
+	border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
 .image-result-img {
 	display: block;
 	width: 100%;

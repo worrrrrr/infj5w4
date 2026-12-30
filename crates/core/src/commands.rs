@@ -105,6 +105,11 @@ fn builtin_specs() -> Vec<CommandSpec> {
             "Manage git worktrees per session (create under data_dir/worktrees, list, remove)",
         ),
         CommandSpec::new(
+            "git",
+            "git <status|diff|stage|unstage|commit> ... [--repo=path]",
+            "Inspect git status/diffs and stage or commit changes in the workspace repository",
+        ),
+        CommandSpec::new(
             "skills",
             "skills <list|show|enable|disable|install|remove> ...",
             "Discover, install, enable/disable or remove SKILL.md skill bundles",
@@ -289,6 +294,7 @@ impl CommandRunner for Core {
             "approvals" => self.cmd_approvals(ctx, command),
             "feedback" => self.cmd_feedback(ctx, command),
             "worktree" => self.cmd_worktree(ctx, command),
+            "git" => self.cmd_git(ctx, command),
             "skills" => self.cmd_skills(ctx, command),
             "plugin" => self.cmd_plugin(ctx, command),
             "session" => self.cmd_session(ctx, command),
@@ -2510,6 +2516,125 @@ impl Core {
             }
             other => CommandResponse::err(format!(
                 "unknown mcp action '{other}'. usage: mcp <list|add|test|tools|call|login|complete|account|logout|remove|enable|disable> ..."
+            )),
+        }
+    }
+
+    fn cmd_git(&self, ctx: &CommandContext, command: &Command) -> CommandResponse {
+        let sub = command.arg(0).unwrap_or("status");
+        let repo = command.flag("repo");
+        match sub {
+            "status" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                match crate::git::status(repo) {
+                    Ok(status) => {
+                        let mut text = format!(
+                            "branch: {} ({})",
+                            status.branch,
+                            if status.clean {
+                                "clean".to_string()
+                            } else {
+                                format!("{} change(s)", status.entries.len())
+                            }
+                        );
+                        if let Some(upstream) = &status.upstream {
+                            text.push_str(&format!(
+                                " upstream: {upstream} (+{} -{})",
+                                status.ahead, status.behind
+                            ));
+                        }
+                        for entry in &status.entries {
+                            text.push_str(&format!(
+                                "\n{}{} {}",
+                                entry.index, entry.worktree, entry.path
+                            ));
+                        }
+                        CommandResponse::ok_data(text, to_value(&status))
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "diff" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Read) {
+                    return resp;
+                }
+                let staged = command.has_flag("staged");
+                match crate::git::diff(repo, command.arg(1), staged) {
+                    Ok(diff) => {
+                        let extra = if diff.staged { " (staged)" } else { "" };
+                        let text = if diff.diff.trim().is_empty() {
+                            format!("(no diff{extra})")
+                        } else {
+                            diff.diff.clone()
+                        };
+                        CommandResponse::ok_data(text, to_value(&diff))
+                    }
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "stage" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let paths = command.args.get(1..).unwrap_or(&[]).to_vec();
+                if paths.is_empty() {
+                    return missing_arg("git stage <path...> [--repo=path]");
+                }
+                match crate::git::stage(repo, &paths) {
+                    Ok(status) => CommandResponse::ok_data(
+                        format!(
+                            "staged {} path(s); {} change(s) remaining",
+                            paths.len(),
+                            status.entries.len()
+                        ),
+                        to_value(&status),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "unstage" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let paths = command.args.get(1..).unwrap_or(&[]).to_vec();
+                if paths.is_empty() {
+                    return missing_arg("git unstage <path...> [--repo=path]");
+                }
+                match crate::git::unstage(repo, &paths) {
+                    Ok(status) => CommandResponse::ok_data(
+                        format!(
+                            "unstaged {} path(s); {} change(s) remaining",
+                            paths.len(),
+                            status.entries.len()
+                        ),
+                        to_value(&status),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            "commit" => {
+                if let Err(resp) = require(&ctx.principal, Permission::Execute) {
+                    return resp;
+                }
+                let message = command.args.get(1..).unwrap_or(&[]).join(" ");
+                if message.trim().is_empty() {
+                    return missing_arg("git commit <message> [--repo=path]");
+                }
+                match crate::git::commit(repo, &message) {
+                    Ok(result) => CommandResponse::ok_data(
+                        format!(
+                            "committed {} on {}: {}",
+                            result.short_hash, result.branch, result.message
+                        ),
+                        to_value(&result),
+                    ),
+                    Err(err) => CommandResponse::err(format!("error: {err}")),
+                }
+            }
+            other => CommandResponse::err(format!(
+                "unknown git action '{other}'. usage: git <status|diff|stage|unstage|commit> ... [--repo=path]"
             )),
         }
     }

@@ -15,6 +15,7 @@ mod commands;
 mod error;
 mod external;
 pub mod feedback;
+pub mod git;
 pub mod mcp;
 pub mod permissions;
 pub mod plugins;

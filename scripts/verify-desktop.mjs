@@ -823,6 +823,17 @@ async function runUiTests(desktopUrl, mcpUrl) {
       typeof worktreeCreated === 'string' && worktreeCreated.includes(`wor/${uiWorktree}`),
       String(worktreeCreated || '').split('\n')[0]
     );
+    await waitFor(
+      `(() => {
+        const item = Array.from(document.querySelectorAll('.worktree-item')).find((node) =>
+          node.innerText.includes(${JSON.stringify(uiWorktree)})
+        );
+        const button = item && item.querySelector('button.panel-btn.danger');
+        return Boolean(button && !button.disabled);
+      })()`,
+      'worktree remove button enabled',
+      15000
+    );
     await evaluate(`(() => {
       const item = Array.from(document.querySelectorAll('.worktree-item')).find((node) =>
         node.innerText.includes(${JSON.stringify(uiWorktree)})
@@ -1308,6 +1319,108 @@ async function runUiTests(desktopUrl, mcpUrl) {
       Boolean(imageResultUi && String(imageResultUi.src).startsWith('data:image/png;base64,')),
       String(imageResultUi?.meta || '').replace(/\\s+/g, ' ').slice(0, 90)
     );
+
+    // 4c4. Git tab: status, diff, stage and commit against an isolated temp repo.
+    const uiGitRepo = mkdtempSync(join(tmpdir(), 'wor-ui-git-'));
+    const runUiGit = (args) => {
+      const result = spawnSync('git', args, { cwd: uiGitRepo, encoding: 'utf8' });
+      if (result.status !== 0) {
+        throw new Error(`git ${args.join(' ')} failed: ${result.stderr}`);
+      }
+      return String(result.stdout || '').trim();
+    };
+    runUiGit(['init', '-q']);
+    runUiGit(['config', 'user.email', 'ui@example.test']);
+    runUiGit(['config', 'user.name', 'WOR UI']);
+    runUiGit(['config', 'commit.gpgsign', 'false']);
+    writeFileSync(join(uiGitRepo, 'note.txt'), 'base\n');
+    runUiGit(['add', 'note.txt']);
+    runUiGit(['commit', '-m', 'initial ui commit']);
+    writeFileSync(join(uiGitRepo, 'note.txt'), 'hello git ui\n');
+    await clickByText('.context-panel', '[role="tab"]', 'Git');
+    await waitFor(`Boolean(document.querySelector('[aria-label="Git repo"]'))`, 'Git tab');
+    await fill('[aria-label="Git repo"]', uiGitRepo.replace(/\\/g, '/'));
+    await waitFor(
+      `(() => {
+        const button = document.querySelector('[aria-label="Refresh git status"]');
+        return Boolean(button && !button.disabled);
+      })()`,
+      'Git refresh button enabled',
+      15000
+    );
+    await click('[aria-label="Refresh git status"]');
+    let gitStatusUi = null;
+    try {
+      gitStatusUi = await waitFor(
+        `(() => {
+          const card = document.querySelector('.git-status');
+          if (!card) return false;
+          const branch = card.querySelector('.git-branch')?.textContent || '';
+          const entry = card.querySelector('.git-entry');
+          const path = entry?.querySelector('.git-entry-path')?.textContent || '';
+          return branch.trim().length > 0 && path.includes('note.txt') ? { branch, path } : false;
+        })()`,
+        'Git status in UI',
+        15000
+      );
+    } catch (err) {
+      const debug = await evaluate(`({
+        repo: document.querySelector('[aria-label="Git repo"]')?.value,
+        panel: document.querySelector('.context-panel')?.innerText.slice(-700),
+        errors: Array.from(document.querySelectorAll('.files-error')).map((e) => e.innerText)
+      })`);
+      throw new Error(`${err.message} debug=${JSON.stringify(debug)}`);
+    }
+    await evaluate(`(() => {
+      const button = document.querySelector('.git-entry .git-open-diff');
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`);
+    const gitDiffUi = await waitFor(
+      `(() => {
+        const text = document.querySelector('.git-diff-card .git-diff')?.textContent || '';
+        return text.includes('-base') && text.includes('+hello git ui')
+          ? { head: text.split('\\n')[0].slice(0, 70), added: true }
+          : false;
+      })()`,
+      'Git diff in UI',
+      15000
+    );
+    check(
+      'headless UI: Git tab shows branch, changed file and unified diff',
+      Boolean(gitStatusUi) && Boolean(gitDiffUi && gitDiffUi.added),
+      String(gitDiffUi?.head || '')
+    );
+    await click('[aria-label="Stage note.txt"]');
+    await waitFor(
+      `Boolean(document.querySelector('[aria-label="Unstage note.txt"]')) && Boolean(document.querySelector('.git-entry.staged'))`,
+      'Git stage state in UI',
+      15000
+    );
+    await fill('[aria-label="Commit message"]', 'ui commit from panel');
+    await sleep(100);
+    await click('[aria-label="Git commit"]');
+    const gitCommitUi = await waitFor(
+      `(() => {
+        const notice = document.querySelector('.git-notice')?.textContent || '';
+        const card = document.querySelector('.git-status');
+        const clean = (card?.innerText || '').includes('clean') && !card?.querySelector('.git-entry');
+        return notice.includes('committed') && clean ? notice : false;
+      })()`,
+      'Git commit result in UI',
+      15000
+    );
+    check(
+      'headless UI: Git tab stages a file and commits it, leaving a clean tree',
+      Boolean(gitCommitUi) && String(gitCommitUi).includes('ui commit from panel'),
+      String(gitCommitUi || '').slice(0, 80)
+    );
+    const uiGitLog = runUiGit(['log', '--format=%s']);
+    if (!uiGitLog.includes('ui commit from panel')) {
+      throw new Error(`UI commit missing from git log: ${uiGitLog}`);
+    }
+    rmSync(uiGitRepo, { recursive: true, force: true });
 
     // 4d. Sessions tab: import a session JSON file and load its messages.
     const importSessionId = `ui-import-${Date.now().toString(36).slice(-4)}`;

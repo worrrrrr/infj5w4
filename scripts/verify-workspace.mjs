@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // End-to-end checker for the WOR workspace: spawns a real wor-server process,
 // a mock OpenAI-compatible provider, and asserts each feature step by step.
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import net from 'node:net';
@@ -1331,6 +1331,100 @@ async function main() {
       'read_only permission blocks browser.automate',
       !automateBlocked.ok && /blocked by read_only/.test(automateBlocked.output),
       automateBlocked.output.slice(0, 120)
+    );
+
+    // Git source control: status/diff/stage/unstage/commit in a temp repo.
+    const gitRepo = join(dataDir, 'verify-git-repo');
+    mkdirSync(gitRepo, { recursive: true });
+    const runGit = (args) =>
+      execFileSync('git', args, { cwd: gitRepo, encoding: 'utf8' }).trim();
+    const gitRepoArg = gitRepo.replace(/\\/g, '/');
+    runGit(['init', '-q']);
+    runGit(['config', 'user.email', 'verify@example.test']);
+    runGit(['config', 'user.name', 'WOR Verify']);
+    runGit(['config', 'commit.gpgsign', 'false']);
+    writeFileSync(join(gitRepo, 'note.txt'), 'one\n');
+    const gitStatus = await command(`git status --repo=${gitRepoArg}`);
+    check(
+      'git status reports branch, dirty state and untracked entries',
+      gitStatus.ok &&
+        gitStatus.data?.clean === false &&
+        String(gitStatus.data?.branch).length > 0 &&
+        gitStatus.data?.entries?.[0]?.path === 'note.txt' &&
+        gitStatus.data?.entries?.[0]?.status === 'untracked' &&
+        gitStatus.data?.entries?.[0]?.staged === false,
+      `${gitStatus.data?.branch} ${gitStatus.data?.entries?.[0]?.status}`
+    );
+    const gitStaged = await command(`git stage note.txt --repo=${gitRepoArg}`);
+    const gitStagedDiff = await command(`git diff --staged --repo=${gitRepoArg}`);
+    check(
+      'git stage marks the file staged and git diff --staged returns the patch',
+      gitStaged.ok &&
+        gitStaged.data?.entries?.[0]?.staged === true &&
+        gitStaged.data?.entries?.[0]?.status === 'added' &&
+        gitStagedDiff.ok &&
+        gitStagedDiff.data?.staged === true &&
+        String(gitStagedDiff.data?.diff).includes('+one') &&
+        (gitStagedDiff.data?.lines ?? 0) >= 4,
+      `staged=${gitStaged.data?.entries?.[0]?.staged} diffLines=${gitStagedDiff.data?.lines}`
+    );
+    const gitFirst = await command(`git commit initial verify commit --repo=${gitRepoArg}`);
+    const gitClean = await command(`git status --repo=${gitRepoArg}`);
+    check(
+      'git commit creates a commit and the working tree becomes clean',
+      gitFirst.ok &&
+        gitFirst.data?.message === 'initial verify commit' &&
+        String(gitFirst.data?.hash).length >= 7 &&
+        String(gitFirst.data?.short_hash).length >= 4 &&
+        gitClean.ok &&
+        gitClean.data?.clean === true &&
+        gitClean.data?.entries?.length === 0,
+      `${gitFirst.data?.short_hash} clean=${gitClean.data?.clean}`
+    );
+    writeFileSync(join(gitRepo, 'note.txt'), 'two\n');
+    const gitWorktreeDiff = await command(`git diff note.txt --repo=${gitRepoArg}`);
+    const gitNoStage = await command(`git commit second --repo=${gitRepoArg}`);
+    check(
+      'git diff shows working-tree edits and commit refuses when nothing is staged',
+      gitWorktreeDiff.ok &&
+        gitWorktreeDiff.data?.path === 'note.txt' &&
+        String(gitWorktreeDiff.data?.diff).includes('-one') &&
+        String(gitWorktreeDiff.data?.diff).includes('+two') &&
+        !gitNoStage.ok &&
+        /nothing staged to commit/.test(gitNoStage.output),
+      gitNoStage.output.slice(0, 80)
+    );
+    await command(`git stage note.txt --repo=${gitRepoArg}`);
+    const gitUnstaged = await command(`git unstage note.txt --repo=${gitRepoArg}`);
+    const gitRestaged = await command(`git stage note.txt --repo=${gitRepoArg}`);
+    const gitSecond = await command(`git commit second verify commit --repo=${gitRepoArg}`);
+    const gitFinal = await command(`git status --repo=${gitRepoArg}`);
+    check(
+      'git unstage/stage round-trips and the second commit advances HEAD',
+      gitUnstaged.ok &&
+        gitUnstaged.data?.entries?.[0]?.staged === false &&
+        gitRestaged.ok &&
+        gitSecond.ok &&
+        gitSecond.data?.hash !== gitFirst.data?.hash &&
+        gitFinal.data?.clean === true,
+      `${gitFirst.data?.short_hash} -> ${gitSecond.data?.short_hash}`
+    );
+    const gitTraversal = await command(`git stage ../escape.txt --repo=${gitRepoArg}`);
+    const gitBadRepoDir = join(dataDir, 'verify-not-a-repo');
+    mkdirSync(gitBadRepoDir, { recursive: true });
+    const gitBadRepo = await command(
+      `git status --repo=${gitBadRepoDir.replace(/\\/g, '/')}`
+    );
+    const gitBadAction = await command(`git fly --repo=${gitRepoArg}`);
+    check(
+      'git rejects path traversal, non-repository paths and unknown actions',
+      !gitTraversal.ok &&
+        /invalid path/.test(gitTraversal.output) &&
+        !gitBadRepo.ok &&
+        /not a git repository/.test(gitBadRepo.output) &&
+        !gitBadAction.ok &&
+        /unknown git action/.test(gitBadAction.output),
+      gitTraversal.output.slice(0, 60)
     );
 
     // Skills manager: discover SKILL.md bundles, toggle, install/remove.
